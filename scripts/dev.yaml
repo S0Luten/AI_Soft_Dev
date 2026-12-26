@@ -1,0 +1,6 @@
+output: ../../Outputs
+database: ../data/library.sqlite3
+logs: ../logs
+cache: ../cache
+comfy_dir: ../../ComfyUI_windows_portable
+ollama_models: ../../OllamaModels

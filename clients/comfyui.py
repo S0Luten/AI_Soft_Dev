@@ -1,0 +1,108 @@
+import asyncio
+import json
+from collections.abc import Callable
+from uuid import uuid4
+
+import httpx
+from websockets.asyncio.client import connect
+from websockets.exceptions import WebSocketException
+
+
+class GenerationError(RuntimeError):
+    pass
+
+
+class Comfy:
+    def __init__(self, http: httpx.AsyncClient):
+        self.http = http
+        self.client_id = str(uuid4())
+
+    async def json(self, method: str, route: str, **kwargs):
+        reply = await self.http.request(method, route, **kwargs)
+        return reply.raise_for_status().json()
+
+    async def stats(self) -> dict:
+        return await self.json("GET", "/system_stats")
+
+    async def nodes(self) -> dict:
+        return await self.json("GET", "/object_info")
+
+    async def submit(self, graph: dict) -> str:
+        result = await self.json(
+            "POST", "/prompt", json={"prompt": graph, "client_id": self.client_id}
+        )
+        return result["prompt_id"]
+
+    async def cancel(self, prompt_id: str, *, allow_interrupt: bool = False) -> bool:
+        queue = await self.json("GET", "/queue")
+        if any(item[1] == prompt_id for item in queue["queue_pending"]):
+            reply = await self.http.post("/queue", json={"delete": [prompt_id]})
+            reply.raise_for_status()
+            queue = await self.json("GET", "/queue")
+            if all(item[1] != prompt_id for item in queue["queue_running"]):
+                return True
+        if any(item[1] == prompt_id for item in queue["queue_running"]):
+            if allow_interrupt and len(queue["queue_running"]) == 1:
+                reply = await self.http.post("/interrupt", json={"prompt_id": prompt_id})
+                reply.raise_for_status()
+            # Wait for the server to finish before starting the next local job.
+            return False
+        return True
+
+    async def wait(self, prompt_id: str, progress: Callable[[int, int], None]) -> list[dict]:
+        url = str(self.http.base_url).rstrip("/").replace("http", "ws", 1)
+        url += f"/ws?clientId={self.client_id}"
+        async with asyncio.timeout(3600):
+            while True:
+                try:
+                    result = await self.history(prompt_id)
+                    if result is not None:
+                        return result
+                    async with connect(url, proxy=None, open_timeout=2, close_timeout=1) as socket:
+                        while True:
+                            result = await self.history(prompt_id)
+                            if result is not None:
+                                return result
+                            try:
+                                raw = await asyncio.wait_for(socket.recv(), 1)
+                            except TimeoutError:
+                                continue
+                            if isinstance(raw, str):
+                                event = json.loads(raw)
+                                data = event.get("data", {})
+                                if (
+                                    data.get("prompt_id") == prompt_id
+                                    and event["type"] == "progress"
+                                ):
+                                    progress(data["value"], data["max"])
+                except (OSError, httpx.TransportError, WebSocketException, TimeoutError):
+                    await asyncio.sleep(1)
+
+    async def history(self, prompt_id: str) -> list[dict] | None:
+        history = await self.json("GET", f"/history/{prompt_id}")
+        if prompt_id not in history:
+            return None
+        entry = history[prompt_id]
+        status = entry.get("status", {})
+        if status.get("status_str") == "error":
+            for event, details in status.get("messages", []):
+                if event == "execution_error" and "out of memory" in str(details).lower():
+                    raise GenerationError("CUDA: уменьшите разрешение или batch size.")
+            raise GenerationError("ComfyUI: ошибка выполнения. Проверьте журнал движка.")
+        images = [
+            image for output in entry["outputs"].values() for image in output.get("images", [])
+        ]
+        if not images:
+            raise GenerationError("ComfyUI: задача завершилась без изображений.")
+        return images
+
+    async def download(self, image: dict) -> bytes:
+        params = {key: image[key] for key in ("filename", "subfolder", "type") if key in image}
+        reply = await self.http.get("/view", params=params)
+        return reply.raise_for_status().content
+
+    async def upload(self, data: bytes) -> str:
+        result = await self.json(
+            "POST", "/upload/image", files={"image": (f"{uuid4().hex}.png", data, "image/png")}
+        )
+        return "/".join(filter(None, (result.get("subfolder"), result["name"])))

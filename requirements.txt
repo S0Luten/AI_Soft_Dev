@@ -1,0 +1,8 @@
+-c constraints.txt
+PySide6-Essentials==6.8.3
+qasync==0.28.0
+httpx==0.28.1
+websockets==15.0.1
+pydantic==2.11.9
+PyYAML==6.0.2
+Pillow==12.1.1

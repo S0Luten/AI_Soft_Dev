@@ -1,0 +1,13 @@
+* { font-family: "Segoe UI"; font-size: 13px; color: #262238; }
+QMainWindow, QWidget { background: #f5f3fa; }
+QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox, QListWidget {
+    background: white; border: 1px solid #c9c4da; border-radius: 6px; padding: 5px;
+}
+QLabel#preview { background: #e9e5f3; border: 1px solid #ccc5df; border-radius: 9px; }
+QPushButton, QTabBar::tab { background: #e3dcf4; border-radius: 5px; padding: 7px 10px; }
+QPushButton:hover, QTabBar::tab:selected { background: #d3c8ed; }
+QPushButton#primary, QProgressBar::chunk { background: #6951bc; color: white; }
+QToolButton#adultMode { background: #f0ecf7; color: #645a77; border: 1px solid #c9c4da;
+    border-radius: 6px; min-width: 24px; padding: 5px 7px; font-weight: bold; }
+QToolButton#adultMode:checked { background: #6951bc; color: white; border-color: #4a3390; }
+QToolButton#adultMode:hover, QToolButton#adultMode:focus { border-color: #523c9c; }

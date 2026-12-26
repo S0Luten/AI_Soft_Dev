@@ -1,0 +1,39 @@
+name: Windows release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - run: ./scripts/setup.ps1
+      - run: choco install innosetup --version=6.5.3 -y --no-progress
+      - run: ./scripts/release.ps1 -Tag $env:GITHUB_REF_NAME
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: release/*
+          if-no-files-found: error
+  draft:
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: release
+      - run: |
+          $files = (Get-ChildItem release -File).FullName
+          gh release create $env:GITHUB_REF_NAME @files --verify-tag --draft --notes-file CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}

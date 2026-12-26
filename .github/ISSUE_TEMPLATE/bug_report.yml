@@ -1,0 +1,17 @@
+name: Bug report
+description: Report a reproducible problem
+body:
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps, expected behavior, and observed behavior
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Studio, Windows and engine versions
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics with private data removed

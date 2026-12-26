@@ -1,0 +1,94 @@
+import json
+from base64 import b64encode
+from io import BytesIO
+from pathlib import Path
+
+from PIL import Image, ImageOps, PngImagePlugin
+
+from app.config import atomic_write
+
+
+def png(data: bytes, metadata: dict | None = None) -> bytes:
+    with Image.open(BytesIO(data)) as original:
+        output = BytesIO()
+        info = PngImagePlugin.PngInfo()
+        if metadata:
+            info.add_itxt("Local AI Studio", json.dumps(metadata, ensure_ascii=False))
+        ImageOps.exif_transpose(original).convert("RGBA").save(output, "PNG", pnginfo=info)
+        return output.getvalue()
+
+
+def import_image(
+    source: Path, mask: Path | None = None, size: tuple[int, int] | None = None
+) -> bytes:
+    with Image.open(source) as original:
+        image = ImageOps.exif_transpose(original).convert("RGBA")
+    alpha = None
+    if mask:
+        with Image.open(mask) as original_mask:
+            alpha = ImageOps.exif_transpose(original_mask).convert("L")
+            if alpha.size != image.size:
+                raise ValueError("Размер маски должен совпадать с размером изображения.")
+    if size and image.size != size:
+        image = ImageOps.fit(image, size, Image.Resampling.LANCZOS)
+        if alpha is not None:
+            alpha = ImageOps.fit(alpha, size, Image.Resampling.NEAREST)
+    if alpha is not None:
+        image.putalpha(ImageOps.invert(alpha))
+    output = BytesIO()
+    image.save(output, "PNG")
+    return output.getvalue()
+
+
+EXPORT_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP"}
+
+
+def vision_image(source: Path) -> str:
+    with Image.open(source) as original:
+        image = ImageOps.exif_transpose(original).convert("RGBA")
+        image.thumbnail((1536, 1536), Image.Resampling.LANCZOS)
+        background = Image.new("RGB", image.size, "white")
+        background.paste(image, mask=image.getchannel("A"))
+        output = BytesIO()
+        background.save(output, "JPEG", quality=90)
+    return b64encode(output.getvalue()).decode("ascii")
+
+
+def export_image(source: Path, target: Path) -> None:
+    image_format = EXPORT_FORMATS.get(target.suffix.lower())
+    if image_format is None:
+        raise ValueError("Выберите формат PNG, JPEG или WebP.")
+    if image_format == "PNG":
+        atomic_write(target, source.read_bytes())
+        return
+    with Image.open(source) as image:
+        output = BytesIO()
+        if image_format == "JPEG":
+            background = Image.new("RGB", image.size, "white")
+            rgba = image.convert("RGBA")
+            background.paste(rgba, mask=rgba.getchannel("A"))
+            background.save(output, "JPEG", quality=95)
+        else:
+            image.save(output, "WEBP", lossless=True)
+    atomic_write(target, output.getvalue())
+
+
+def transform(
+    source: Path,
+    target: Path,
+    width: int,
+    height: int,
+    crop: tuple[int, int, int, int] | None = None,
+) -> None:
+    with Image.open(source) as original:
+        image = ImageOps.exif_transpose(original).convert("RGBA")
+        if crop:
+            if not (
+                0 <= crop[0] < crop[2] <= image.width and 0 <= crop[1] < crop[3] <= image.height
+            ):
+                raise ValueError("Область обрезки выходит за границы изображения.")
+            image = image.crop(crop)
+        image = image.resize((width, height), Image.Resampling.LANCZOS)
+        output = BytesIO()
+        image.save(output, "PNG")
+    atomic_write(target, output.getvalue())
