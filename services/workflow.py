@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 
+from app.prompt_profiles import is_jankun, is_pony
 from app.schema import Generation
 
 
@@ -12,7 +13,10 @@ class Edit:
 
 def choices(nodes: dict, node: str, key: str) -> list[str]:
     value = nodes.get(node, {}).get("input", {}).get("required", {}).get(key, [])
-    return value[0] if value and isinstance(value[0], list) else []
+    names = value[0] if value and isinstance(value[0], list) else []
+    if (node, key) == ("VAELoader", "vae_name"):
+        return [name for name in names if name.casefold() != "pixel_space"]
+    return names
 
 
 def workflow(settings: Generation, seed: int, nodes: dict, edit: Edit | None = None) -> dict:
@@ -53,6 +57,10 @@ def workflow(settings: Generation, seed: int, nodes: dict, edit: Edit | None = N
                     strength_clip=lora.strength_clip,
                 )
                 clip = [model[0], 1]
+        if is_pony(settings.checkpoint) and "CLIPSetLastLayer" in nodes:
+            clip = add("CLIPSetLastLayer", clip=clip, stop_at_clip_layer=-2)
+        if is_jankun(settings.checkpoint):
+            model = add("ModelSamplingDiscrete", model=model, sampling="v_prediction", zsnr=True)
         if settings.vae:
             vae = add("VAELoader", vae_name=require("VAELoader", "vae_name", settings.vae))
         positive = add("CLIPTextEncode", clip=clip, text=settings.positive)

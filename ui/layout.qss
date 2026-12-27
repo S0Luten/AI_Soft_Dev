@@ -1,0 +1,28 @@
+* { font-family: "Segoe UI"; font-size: 13px; }
+QWidget#studioHeader, QWidget#studioPanel { border: 1px solid; border-radius: 14px; }
+QLabel#studioBrand { font-size: 21px; font-weight: 650; padding: 3px 4px; }
+QLabel#preview { border: 1px solid; border-radius: 12px; font-size: 14px; }
+QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox, QListWidget {
+    border: 1px solid; border-radius: 7px; padding: 5px 8px;
+}
+QPlainTextEdit { selection-background-color: #7251ca; selection-color: white; }
+QPushButton, QToolButton {
+    border: 1px solid; border-radius: 8px; padding: 7px 10px; font-weight: 600;
+}
+QToolButton#adultMode { min-width: 24px; padding: 5px 7px; font-size: 15px; }
+QTabWidget::pane { border: 0; background: transparent; }
+QTabBar::tab { border-radius: 8px; padding: 8px 14px; margin-right: 5px; font-weight: 600; }
+QTabWidget#generationForm QTabBar::tab { padding: 6px 12px; }
+QMenu { border: 1px solid; border-radius: 8px; padding: 4px; }
+QMenu::item { padding: 7px 12px; border-radius: 5px; }
+QScrollArea { border: 0; }
+QProgressBar { border: 0; border-radius: 4px; min-height: 7px; max-height: 7px; text-align: center; }
+QProgressBar::chunk { border-radius: 4px; }
+QScrollBar:vertical { width: 10px; margin: 0; border: 0; background: transparent; }
+QScrollBar:horizontal { height: 10px; margin: 0; border: 0; background: transparent; }
+QScrollBar::handle { border-radius: 4px; min-height: 24px; min-width: 24px; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+QSplitter::handle { background: transparent; }
+QStatusBar { padding: 2px 12px; }
+QStatusBar::item { border: 0; }

@@ -1,6 +1,8 @@
-output: ../../Outputs
-database: ../data/library.sqlite3
-logs: ../logs
-cache: ../cache
-comfy_dir: ../../ComfyUI_windows_portable
-ollama_models: ../../OllamaModels
+output: ../studio-data/outputs
+database: ../studio-data/library.sqlite3
+logs: ../studio-data/logs
+cache: ../studio-data/cache
+comfy_dir: ../engines/ComfyUI
+ollama_exe: ../engines/Ollama/ollama.exe
+comfy_models: ../models
+ollama_models: ../models/ollama

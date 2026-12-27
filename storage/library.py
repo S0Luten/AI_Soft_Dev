@@ -38,6 +38,11 @@ class Library:
     def save(
         self, identifier: str, created: str, state: str, path: str | None, metadata: str
     ) -> None:
+        if path:
+            image = Path(path)
+            directory = self.path.resolve().parent
+            if image.is_absolute() and image.is_relative_to(directory):
+                path = image.relative_to(directory).as_posix()
         with self.connection() as db:
             db.execute(
                 "INSERT INTO images(id, created, state, path, metadata) VALUES(?,?,?,?,?)",
@@ -52,7 +57,13 @@ class Library:
                 f"ORDER BY created {direction}",
                 (query, int(favorite)),
             )
-            return [dict(row) for row in rows]
+            result = [dict(row) for row in rows]
+        directory = self.path.resolve().parent
+        for row in result:
+            if row["path"] and not Path(row["path"]).is_absolute():
+                image = (directory / row["path"]).resolve()
+                row["path"] = str(image) if image.is_relative_to(directory) else None
+        return result
 
     def favorite(self, identifier: str, enabled: bool) -> None:
         with self.connection() as db:

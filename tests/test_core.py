@@ -1,10 +1,18 @@
 import sqlite3
+from shutil import copytree
 
 import pytest
 from pydantic import ValidationError
 
-from app.config import Settings, load_settings, save_settings
+from app.config import (
+    Settings,
+    load_settings,
+    prepare_model_dirs,
+    save_settings,
+    workspace_defaults,
+)
 from app.schema import Generation, Lora
+from app.terminology import glossary
 from services.workflow import Edit, workflow
 from storage.library import Library
 
@@ -103,3 +111,48 @@ def test_database_migration_and_search(tmp_path):
     library.favorite("first", True)
     assert library.search("foo", favorite=True)[0]["id"] == "first"
     assert Library(path).search("missing") == []
+
+
+def test_portable_data_can_move_to_a_different_folder(tmp_path):
+    root = tmp_path / "first"
+    moved = tmp_path / "second"
+    settings = workspace_defaults(root)
+    config = root / "studio-data" / "settings.yaml"
+    settings.output.mkdir(parents=True)
+    image = settings.output / "image.png"
+    image.write_bytes(b"example")
+    prepare_model_dirs(settings)
+    assert (root / "models" / "checkpoints").is_dir()
+    save_settings(config, settings, root)
+    assert "../models/ollama" in config.read_text(encoding="utf-8")
+    Library(settings.database).save("local", "2026-01-01", "COMPLETED", str(image), "{}")
+    copytree(root, moved)
+    portable = load_settings(moved / "studio-data" / "settings.yaml", workspace_defaults(moved))
+    assert portable.comfy_models == moved / "models"
+    assert portable.ollama_exe == moved / "engines" / "Ollama" / "ollama.exe"
+    assert Library(portable.database).search()[0]["path"] == str(portable.output / image.name)
+
+
+def test_slang_glossary_uses_fixed_translation_and_whole_words():
+    lookup = glossary("Как перевести «КИСКА»?")
+    assert "pussy" in lookup and "kitty" not in lookup
+    assert "gape" not in lookup
+    assert "gape" in glossary("Гейп")
+    assert glossary("некиска") == ""
+
+
+def test_slang_glossary_matches_inflected_forms_and_phrases():
+    assert "French kiss" in glossary("Как сказать «поцелуи взасос»?")
+    assert "pussy" in glossary("Переведи «киску».")
+    assert "foreplay" in glossary("Значения прелюдии") and "prelude" in glossary("прелюдии")
+    assert not glossary("поцелуй, а потом взасос")
+
+
+def test_prompt_defaults_are_idempotent_and_preserve_explicit_style():
+    from app.prompt_defaults import apply_defaults
+
+    positive, negative = apply_defaults("photorealistic portrait", "low_quality, blur", "sdxl")
+    assert "photorealistic" in positive and "anime" not in positive
+    assert "correct anatomy" in positive
+    assert negative.count("low_quality") == 1 and "low quality" not in negative
+    assert apply_defaults(positive, negative, "sdxl") == (positive, negative)

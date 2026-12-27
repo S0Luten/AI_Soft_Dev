@@ -12,12 +12,24 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe main.py
 ```
 
-Install [ComfyUI Portable](https://docs.comfy.org/installation/comfyui_portable_windows) separately and add an SDXL checkpoint. Connect through port 8188 on loopback. Optionally install [Ollama](https://ollama.com/download/windows) and pull a local model such as `qwen2.5:7b`. Ollama defaults to CPU and port 11434. Inpainting uses an imported grayscale mask. White pixels mark the region to edit.
+Use **Dark theme** or **Light theme** in the top bar. Light is the default. Keep engine binaries under `engines`, checkpoints and Ollama weights under `models`, and application settings and output under `studio-data`. Studio starts its local engines on loopback. Inpainting uses an imported grayscale mask. White pixels mark the region to edit. [Model setup and folders](MODELS.md)
 
-Choose resolution from presets or enter dimensions manually. Use **LoRA** to check available models and edit strengths. The extra LoRA folder applies the next time Studio starts ComfyUI. Ollama prompt composition defaults to anime when you leave the style unspecified. Studio starts in SFW. Select the **◇** button next to Style or press **Ctrl+Shift+F9** to toggle non-explicit adult art mode for the current session. A filled purple **◆** indicates that mode is enabled. **Save a copy** supports PNG, JPEG and WebP.
+The generator's **Базовый** tab contains the checkpoint, resolution preset, scene description, and editable prompt. The **Расширенный** tab contains LoRA, custom dimensions, the text model, and rendering parameters. Use the folder button next to LoRA to open `models/loras`. Studio starts in SFW. Select **◇** beside the generator tabs or press **Ctrl+Shift+F9** to enable 18+ mode for the current session. Pony and Animagine support the optional explicit rating in the advanced tab for clearly adult fictional scenes. **Save a copy** in the preview menu supports PNG, JPEG and WebP.
+
+The adult art mode reveals **Обсудить** for factual conversation about adult sexuality, consent, relationships and sexual themes in art. Image-to-prompt displays a separate visual description. Only the editable positive and negative prompts are sent back to the generation form.
+
+Enable **Автоподбор по сцене** in the Basic LoRA picker to select up to two matching local LoRAs for the current checkpoint family. Studio checks the scene description and positive prompt. You can uncheck a suggested LoRA for the session and set its strengths in Advanced. [LoRA aliases and triggers](MODELS.md#автоподбор-lora)
+
+The discussion dialog supports context-aware English translations of Russian slang and loanwords. Its **Словарь** button shows verified meanings of known terms from the question.
 
 The generation timer estimates the current batch once ComfyUI reports step progress. Regenerate runs one variation with a fresh seed. Refine runs img2img with low denoise at the original resolution and saves a separate output. For an approximate prompt from an image, install a local vision model such as `qwen2.5vl:3b`, choose it in Settings, and open the image-to-prompt action below the preview. [Ollama vision documentation](https://docs.ollama.com/capabilities/vision)
 
-For development, use `scripts/setup.ps1` and `scripts/build.ps1`. Build the installer with Inno Setup 6 and `scripts/build_installer.ps1`. The app uses PySide6/QAsync, HTTPX/WebSockets, Pydantic/YAML and SQLite. The user data directory is resolved via Qt. English UI coverage is partial. Real-engine tests require explicitly selected local models. The local installer is unsigned.
+Create additional independent conversations in **Roleplay**. Each chat saves its own notes and latest 1000 messages locally. A request sends the notes and recent messages that fit the selected model's context window. Prompts transferred from chat or image analysis fill the Basic generator, ready to edit or generate. [Prompt profiles](MODELS.md#форматы-промптов)
 
-[Russian documentation](README.md) · [Roadmap](ROADMAP.md) · [MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+Open **Интернет-справка** (Web reference) to enable Wikipedia search for the current session. Enter a separate query and select up to two excerpts from Russian or English Wikipedia. Studio sends your search query to Wikipedia. Local Ollama can use the selected excerpts in its next prompt or roleplay response. Your scene, images and chat history stay local. Turning the mode off clears the results and selections.
+
+SFW and 18+ have separate drafts, chats, galleries, cards and queues. Studio opens in SFW. The 18+ workspace retains the shared gallery and chats created by earlier Studio versions. **Проект** (Project) manages character cards, storyboards and selective ZIP export. Chats, images and model weights can be chosen independently. The prompt inspector previews the final request and validates the current recipe against ComfyUI. Restored tasks start after you resume the queue.
+
+For development, use `scripts/setup.ps1` and `scripts/build.ps1`. Build the installer with Inno Setup 6 and `scripts/build_installer.ps1`. The app uses PySide6/QAsync, HTTPX/WebSockets, Pydantic/YAML and SQLite. For a different workspace, use `LocalAIStudio.exe --workspace "D:\LocalAIStudio"`. Copy the app and its three subdirectories to relocate a portable setup. English UI coverage is partial. The local installer is unsigned.
+
+[Russian documentation](README.md) · [Model setup and folders](MODELS.md) · [Roadmap](ROADMAP.md) · [MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

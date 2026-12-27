@@ -1,0 +1,173 @@
+# Переносимый комплект Local AI Studio
+
+Studio создаёт папки рядом с `LocalAIStudio.exe` или рядом с `main.py` при запуске из исходников. Выберите каталог, доступный на запись, например `D:\LocalAIStudio`.
+
+```text
+LocalAIStudio/
+  LocalAIStudio.exe
+  _internal/
+  engines/
+    ComfyUI/
+      ComfyUI/main.py
+      python_embeded/python.exe
+    Ollama/ollama.exe
+  models/
+    checkpoints/
+    loras/
+    vae/
+    controlnet/
+    embeddings/
+    upscale_models/
+    ollama/
+  studio-data/
+    settings.yaml
+    interface.ini
+    library.sqlite3
+    library.roleplay.sqlite3
+    library.sfw.sqlite3
+    library.sfw.roleplay.sqlite3
+    library.sfw/
+    library.18plus/
+    outputs/sfw/
+    outputs/18-plus/
+    cache/
+    logs/
+```
+
+| Назначение | Модель | Примерный размер | Куда установить |
+|---|---|---:|---|
+| Основная модель аниме | [Pony Diffusion V6 XL](https://huggingface.co/AstraliteHeart/pony-diffusion-v6/blob/main/v6.safetensors) | 6,94 ГБ | `models\checkpoints\ponyDiffusionV6XL.safetensors` |
+| Альтернативный checkpoint аниме | [Animagine XL 4.0 Opt](https://huggingface.co/cagliostrolab/animagine-xl-4.0/blob/main/animagine-xl-4.0-opt.safetensors) | 6,94 ГБ | `models\checkpoints` |
+| NoobAI V-Pred | [JANKUN v1.0 Vpred Edition](https://civitai.red/models/1365244/jankun-v10-vpred-edition) | 7,1 ГБ | `models\checkpoints\Jankun v1.0 Noob V-Pred fixed.safetensors` |
+| Аниме SD 1.x | [Hentai Diffusion HD-19](https://huggingface.co/Delcos/HentaiDiffusion/blob/main/HD-19.ckpt) | 7,7 ГБ исходный файл | `models\checkpoints\Hentai-Diffusion-HD-19.safetensors` после преобразования |
+| Базовая генерация SDXL | [Stable Diffusion XL Base 1.0](https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/blob/main/sd_xl_base_1.0.safetensors) | 6,94 ГБ | `models\checkpoints` |
+| Текст → промпт | [Qwen2.5 7B](https://ollama.com/library/qwen2.5:7b) | 4,7 ГБ | `models\ollama`, через `ollama pull` |
+| Ролевые чаты | [Nous Hermes 2 SOLAR 10.7B Q4_K_M](https://ollama.com/library/nous-hermes2:10.7b-solar-q4_K_M) | 6,46 ГБ | `models\ollama`, через `ollama pull` |
+| Ролевые чаты и текстовые промпты | [MythoMax-L2-13B Q4_K_M](https://ollama.com/nollama/mythomax-l2-13b:Q4_K_M) | 7,87 ГБ | `models\ollama`, через `ollama pull` |
+| Изображение → промпт | [Qwen2.5-VL 3B](https://ollama.com/library/qwen2.5vl:3b) | 3,2 ГБ | `models\ollama`, через `ollama pull` |
+
+## Автоподбор LoRA
+
+Включите **Базовый → LoRA → Автоподбор по сцене**. Для файла с понятным названием вроде `Mei_Pony_v1.safetensors` Studio распознаёт семейство Pony и слово `Mei`. Если модель называется иначе или нужна русская фраза, создайте рядом с ней файл `Mei_Pony_v1.studio.json` в UTF-8. Например:
+
+```json
+{
+  "base": "pony",
+  "aliases": ["Мэй", "Мэй-Лин Чжоу", "Mei", "Mei-Ling Zhou"],
+  "trigger": "mei_ow"
+}
+```
+
+Это пример. Укажите семейство и триггер из карточки вашей LoRA. Поле `trigger` можно опустить. Studio добавляет заданный триггер к отправляемому positive prompt при автоматическом подключении. Допустимые значения `base` — `pony`, `animagine`, `noobai`, `sdxl`, `sd15`. Ключевые слова сравниваются целиком, поэтому разные варианты имени можно перечислить в `aliases`. Нажмите **Обновить список** после изменений.
+
+## ComfyUI и Pony Diffusion
+
+1. Скачайте x64-архив ComfyUI Portable для вашей видеокарты или CPU и распакуйте его верхний каталог под именем `engines\ComfyUI`. В нём должны оказаться папки `ComfyUI` и `python_embeded`. На этой машине результат проверен с ComfyUI v0.50.0, PyTorch 2.12.1+cu126 и RTX 4060 Ti. [ComfyUI Portable](https://docs.comfy.org/installation/comfyui_portable_windows) · [Релизы ComfyUI](https://github.com/Comfy-Org/ComfyUI/releases)
+2. Откройте PowerShell в папке Studio и выполните команды. Файл кладётся в общий каталог Studio, откуда его подхватывает ComfyUI, запущенный приложением.
+
+```powershell
+$checkpoints = Join-Path (Get-Location) 'models\checkpoints'
+New-Item -ItemType Directory -Force $checkpoints | Out-Null
+$model = Join-Path $checkpoints 'ponyDiffusionV6XL.safetensors'
+$sha256 = '67ab2fd8ec439a89b3fedb15cc65f54336af163c7eb5e4f2acc98f090a29b0b3'
+$url = 'https://huggingface.co/AstraliteHeart/pony-diffusion-v6/resolve/5ec9c05/v6.safetensors?download=true'
+if (!(Test-Path -LiteralPath $model)) {
+    curl.exe --fail --location --retry 4 --continue-at - --output "$model.part" $url
+    if ($LASTEXITCODE) { throw 'Загрузка checkpoint прервалась.' }
+    if ((Get-FileHash -LiteralPath "$model.part" -Algorithm SHA256).Hash -ne $sha256) {
+        throw 'SHA-256 checkpoint не совпадает.'
+    }
+    Move-Item -LiteralPath "$model.part" -Destination $model
+} elseif ((Get-FileHash -LiteralPath $model -Algorithm SHA256).Hash -ne $sha256) {
+    throw 'Существующий checkpoint не совпадает с опубликованным SHA-256.'
+}
+```
+
+3. Запустите Studio и нажмите **Проверить движки**. Выберите `ponyDiffusionV6XL.safetensors`. Для первого кадра используйте 832 × 1216 или 1024 × 1024 и VAE из checkpoint (пустое поле **VAE**). Studio задаёт CLIP skip 2 для Pony и добавляет теги качества при составлении промпта. Для NVIDIA с 8 ГБ VRAM при необходимости включите **ComfyUI --lowvram**. Если используете CPU-сборку, включите **ComfyUI на CPU**. После смены устройства перезапустите Studio. [Карточка автора](https://civitai.tech/models/257749/pony-diffusion-v6-xl?modelVersionId=290640)
+
+Для Animagine XL 4.0 Studio добавляет `safe` к автоматически составленному промпту в SFW. Если в режиме 18+ в описании задана художественная нагота взрослого персонажа, Studio использует теги `nsfw, nude`. После переключения режима нажмите **Составить промпт** для нового кадра. [Руководство CagliostroLab](https://cagliostrolab.net/posts/optimizing-animagine-xl-40-in-depth-guideline-and-update)
+
+Кнопка **Папка моделей** открывает `models`. VAE помещайте в `models\vae`, модели для действия **Upscale** в `models\upscale_models`.
+
+### LoRA
+
+1. В **Генерация → Базовый → LoRA** нажмите **Папка LoRA**. В переносимом комплекте это `models\loras`.
+2. Скопируйте туда файл LoRA в формате `.safetensors`. Выберите LoRA, обученную для семейства вашего checkpoint. Например, для SD 1.x и Pony XL нужны разные веса.
+3. Нажмите **Обновить список** и отметьте файл. Для выбранных файлов в **Расширенный → Сила LoRA** используйте значения Model и CLIP из карточки. Добавьте триггерные слова в промпт, если они указаны автором.
+4. Вернитесь в **Базовый** и нажмите **Сгенерировать**. Для отключения LoRA снимите отметку в том же списке.
+
+Для работы с уже запущенным внешним ComfyUI укажите общий каталог в его [extra_model_paths.yaml](https://github.com/Comfy-Org/ComfyUI/blob/master/extra_model_paths.yaml.example). Процесс, запущенный из Studio, получает эту настройку автоматически.
+
+### Альтернативная установка ComfyUI из исходников
+
+При разработке можно установить ComfyUI из Git и использовать обычное виртуальное окружение Python. Такое окружение создайте заново на целевом ПК. Для переноса готового каталога используйте ComfyUI Portable с встроенным Python. [ComfyUI v0.50.0](https://github.com/Comfy-Org/ComfyUI/tree/v0.50.0) · [Сборки PyTorch](https://pytorch.org/get-started/previous-versions/)
+
+```powershell
+$comfy = Join-Path (Get-Location) 'engines\ComfyUI'
+New-Item -ItemType Directory -Force $comfy | Out-Null
+git clone --depth 1 --branch v0.50.0 https://github.com/Comfy-Org/ComfyUI.git "$comfy\ComfyUI"
+py -3.12 -m venv "$comfy\python_embeded"
+$python = "$comfy\python_embeded\Scripts\python.exe"
+& $python -m pip install torch==2.12.1 torchvision==0.27.1 --index-url https://download.pytorch.org/whl/cu126
+& $python -m pip install -r "$comfy\ComfyUI\requirements.txt"
+```
+
+## JANKUN и HD-19
+
+Для JANKUN войдите в Civitai, скачайте файл версии 1542424 и положите его в `models\checkpoints`. SHA-256 файла по карточке Civitai — `f90059b0e8129c7dc43fc827b3c60deca6a9d821b92b8e538b54c7a8bb0301eb`. После обновления списка выберите JANKUN и нажмите **Параметры модели** для Euler, SGM Uniform, 30 шагов и CFG 5.
+
+Для HD-19 скачайте официальный `HD-19.ckpt` в отдельную папку, например `downloads`. В каталоге исходников выполните команду. Скрипт проверяет SHA-256, загружает только тензоры и помещает результат в `models\checkpoints`.
+
+```powershell
+& '.\engines\ComfyUI\python_embeded\python.exe' '.\scripts\import_hd19.py' '.\downloads\HD-19.ckpt'
+```
+
+Для HD-19 кнопка **Параметры модели** выбирает стартовое разрешение 512 × 512. Используйте LoRA и VAE, совместимые с SD 1.x.
+
+## Форматы промптов
+
+Выбранный checkpoint определяет формат, который Studio передаёт в Qwen, Hermes, MythoMax или vision-модель. Фиксированные теги добавляет Studio. В поле модели по наведению виден распознанный профиль.
+
+| Checkpoint | Формат автоматического промпта |
+|---|---|
+| Pony Diffusion V6 XL | Короткие теги сцены, `score_9` и другие теги качества Pony, `source_anime` для аниме, рейтинг режима |
+| Animagine XL | Теги Danbooru, собственные теги рейтинга и качества Animagine |
+| JANKUN V-Pred | Теги сцены и качества NoobAI |
+| Hentai Diffusion HD-19 | Короткие теги для SD 1.x |
+| SDXL Base | Короткое описание по-английски, с опцией **Формат тегов** |
+
+Для нераспознанного имени используется общий профиль. Сохраняйте узнаваемое имя checkpoint, например `ponyDiffusionV6XL.safetensors`. Если поменяли семейство графической модели, обновите автоматический промпт перед генерацией.
+
+## Ollama, Qwen, Nous Hermes и MythoMax
+
+Распакуйте `ollama-windows-amd64.zip` в `engines\Ollama`. В получившейся папке должен быть `ollama.exe`. Запустите Studio, чтобы она подняла локальный сервер, и выполните из папки Studio:
+
+```powershell
+& '.\engines\Ollama\ollama.exe' pull qwen2.5:7b
+& '.\engines\Ollama\ollama.exe' pull qwen2.5vl:3b
+& '.\engines\Ollama\ollama.exe' pull nous-hermes2:10.7b-solar-q4_K_M
+& '.\engines\Ollama\ollama.exe' pull nollama/mythomax-l2-13b:Q4_K_M
+& '.\engines\Ollama\ollama.exe' list
+```
+
+В генераторе выберите **Модель промпта**, а в каждом ролевом чате выберите **Модель диалога**. В режиме **Авто** чаты используют Hermes при наличии этого тега. **Ollama на CPU** оставляет видеопамять для ComfyUI. [Официальные релизы Ollama](https://github.com/ollama/ollama/releases/latest) · [Ollama на Windows](https://docs.ollama.com/windows)
+
+Перед загрузкой убедитесь, что порт 11434 обслуживает Ollama, запущенный из папки Studio. Если удобнее поднять локальный сервер вручную, закройте другие экземпляры Ollama и выполните:
+
+```powershell
+$root = (Get-Location).Path
+$env:OLLAMA_MODELS = Join-Path $root 'models\ollama'
+$env:OLLAMA_HOST = '127.0.0.1:11434'
+$env:OLLAMA_NO_CLOUD = '1'
+$env:USERPROFILE = Join-Path $root 'studio-data\cache\ollama-profile'
+New-Item -ItemType Directory -Force $env:OLLAMA_MODELS,$env:USERPROFILE | Out-Null
+& '.\engines\Ollama\ollama.exe' serve
+```
+
+Держите это окно открытым, а команды `pull` выполняйте во втором окне. Изменения окружения действуют только для этого окна и его дочерних процессов.
+
+## Перенос на другой компьютер
+
+Закройте Studio и её движки и перенесите папку целиком вместе с `engines`, `models` и `studio-data`. Приложение хранит внутренние пути относительными, поэтому букву диска можно поменять. На целевом Windows x64 нужен драйвер, совместимый с выбранным бэкендом ComfyUI. Вариант с CPU тоже возможен при установке соответствующего движка.
+
+Если Studio уже установлена в другой папке, укажите готовый комплект через `LocalAIStudio.exe --workspace "D:\LocalAIStudio"`. Установщик Studio поставляет интерфейс и даёт выбрать каталог. Движки и веса добавляются отдельно и остаются на месте при обновлении или удалении приложения.

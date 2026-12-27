@@ -11,12 +11,17 @@ htmlcov/
 !.env.example
 /build/
 /dist/
+/frontend/dist/
+/frontend/node_modules/
 /release/
 /logs/
 /outputs/
 /data/
 /cache/
 /models/
+/engines/
+/studio-data/
+/_internal/
 *.safetensors
 *.ckpt
 *.pt

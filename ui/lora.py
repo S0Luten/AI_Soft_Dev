@@ -22,7 +22,9 @@ class LoraEditor(QDialog):
         layout = QVBoxLayout(self)
         self.available = set(names)
         self.configured_names = {lora.name for lora in loras}
-        self.message = QLabel(status or "Отметьте файлы, которые нужно применить.")
+        self.message = QLabel(
+            status or "Включите LoRA для выбранной модели. Триггерные слова добавьте в промпт."
+        )
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
         self.search = QLineEdit()

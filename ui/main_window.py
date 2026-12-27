@@ -14,49 +14,76 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
     QSplitter,
     QTabWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from app.config import Settings, save_settings
+from app.config import Settings, prepare_model_dirs, save_settings
 from app.paths import resource
+from app.prompt_defaults import apply_defaults
+from app.prompt_profiles import explicit_rating, prompt_profile
 from app.schema import Generation
 from app.version import VERSION
 from clients.comfyui import Comfy, GenerationError
 from clients.ollama import Ollama
 from services.generation import generate
 from services.images import EXPORT_FORMATS, export_image, import_image
+from services.lora_matching import Match, Rule, apply_matches, load_rules, match_loras
 from services.processes import Processes
 from services.progress import StepEstimate
-from services.workflow import Edit
+from services.references import MAX_SELECTION, Reference, search_references
+from services.workflow import Edit, choices
 from storage.library import Library
+from storage.roleplay import RoleplayStore
 from ui.dialog import show_dialog
 from ui.generation import GenerationForm
+from ui.model_picker import fill_model_picker
 from ui.pages import Pages
+from ui.projects import Projects
+from ui.roleplay import RoleplayPage
 from ui.settings import SettingsPage
 
 
-class Window(QMainWindow, Pages):
-    def __init__(self, settings: Settings, config: Path):
+class Window(QMainWindow, Pages, Projects):
+    def __init__(self, settings: Settings, config: Path, workspace: Path | None = None):
         super().__init__()
         self.settings, self.config = settings, config
+        self.workspace = workspace
         self.library = Library(settings.database)
         self.processes = Processes()
         self.tasks: set[asyncio.Task] = set()
         self.worker = self.prompt_task = self.failed = self.inflight = None
         self.pending = []
+        self.active_job = None
+        self.series_task = self.archive_task = self.audit_task = None
+        self.project_mode = False
+        self.archive_report = []
         self.cancelled = asyncio.Event()
         self.result = self.source = self.mask = None
         self.result_recipe: tuple[Generation, tuple | None] | None = None
+        self.prompt_origin: tuple[str, str] | None = None
+        self.prompt_transfer = 0
+        self.auto_lora = False
+        self.lora_rules: list[Rule] = []
+        self.excluded_loras: set[str] = set()
+        self.web_enabled = False
+        self.web_results: list[Reference] = []
+        self.web_selected: set[int] = set()
+        self.web_task: asyncio.Task | None = None
+        self.web_status = ""
         self.seed = -1
         self.nodes = {}
         self.closing = asyncio.Event()
-        self.layout_settings = QSettings()
+        self.layout_settings = QSettings(
+            str(config.parent / "interface.ini"), QSettings.Format.IniFormat
+        )
         self.setWindowTitle(f"Local AI Studio  ·  {VERSION}")
         self.setWindowIcon(QIcon(str(resource("resources/studio.ico"))))
         self.resize(1240, 850)
@@ -64,26 +91,65 @@ class Window(QMainWindow, Pages):
         geometry = self.layout_settings.value("geometry")
         if geometry:
             self.restoreGeometry(geometry)
+        surface = QWidget()
+        surface.setObjectName("studioSurface")
+        outer = QVBoxLayout(surface)
+        outer.setContentsMargins(18, 12, 18, 12)
+        outer.setSpacing(12)
+        header = QWidget()
+        header.setObjectName("studioHeader")
+        toolbar = QHBoxLayout(header)
+        toolbar.setContentsMargins(12, 4, 4, 4)
+        brand = QLabel("Local AI Studio", header)
+        brand.setObjectName("studioBrand")
+        toolbar.addWidget(brand)
+        toolbar.addStretch()
+        self.button(toolbar, "Папка моделей", lambda: self.open_path(self.settings.comfy_models))
+        self.theme_button = self.button(toolbar, "", self.toggle_theme)
+        outer.addWidget(header)
         self.tabs = QTabWidget()
-        self.setCentralWidget(self.tabs)
+        self.tabs.setDocumentMode(True)
+        outer.addWidget(self.tabs, 1)
+        self.setCentralWidget(surface)
         self.form = GenerationForm()
+        fill_model_picker(
+            self.form.prompt_model,
+            [],
+            self.layout_settings.value(self.prompt_model_key, "", type=str),
+            "Из настроек Studio",
+        )
+        self.form.prompt_model.activated.connect(
+            lambda: self.layout_settings.setValue(
+                self.prompt_model_key, self.form.prompt_model.currentData()
+            )
+        )
+        self.form.fields["checkpoint"].textActivated.connect(self.select_checkpoint)
         self.art_shortcut = QShortcut(QKeySequence("Ctrl+Shift+F9"), self)
         self.art_shortcut.setAutoRepeat(False)
         self.art_shortcut.activated.connect(self.form.adult_mode.toggle)
         self.form.adult_mode.toggled.connect(self.adult_mode_changed)
+        self.form.discuss.clicked.connect(self.open_discussion)
         self.update_adult_mode_tooltip()
         editor = QWidget()
+        editor.setObjectName("studioPanel")
         left = QVBoxLayout(editor)
+        left.setContentsMargins(12, 12, 12, 12)
+        left.setSpacing(10)
         left.addWidget(self.form)
         controls = QHBoxLayout()
         left.addLayout(controls)
-        self.button(controls, "В очередь", lambda: self.enqueue(), primary=True)
+        self.button(controls, "Сгенерировать", lambda: self.enqueue(), primary=True)
         self.button(controls, "Отмена", lambda: self.spawn(self.cancel()))
-        self.button(controls, "Фиксировать seed", self.lock_seed)
+        controls.addStretch()
+        self.form.seed_lock.clicked.connect(self.lock_seed)
         self.form.compose.clicked.connect(self.compose_prompt)
         self.form.edit_loras.clicked.connect(lambda: self.spawn(self.edit_loras()))
+        self.form.open_loras.clicked.connect(self.open_lora_folder)
         preview = QWidget()
+        preview.setObjectName("studioPanel")
         right = QVBoxLayout(preview)
+        right.setContentsMargins(12, 12, 12, 12)
+        right.setSpacing(10)
         self.image = QLabel("Здесь появится результат генерации")
         self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.image.setObjectName("preview")
@@ -93,8 +159,9 @@ class Window(QMainWindow, Pages):
         )
         right.addWidget(self.image, 1)
         self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
         right.addWidget(self.progress)
-        self.timing = QLabel("—")
+        self.timing = QLabel()
         right.addWidget(self.timing)
         self.estimate = StepEstimate()
         self.generation_started: float | None = None
@@ -102,34 +169,44 @@ class Window(QMainWindow, Pages):
         self.timing_timer = QTimer(self)
         self.timing_timer.setInterval(500)
         self.timing_timer.timeout.connect(self.update_timing)
-        self.details = QLabel("—")
+        self.details = QLabel()
         right.addWidget(self.details)
-        actions = QHBoxLayout()
-        right.addLayout(actions)
-        self.button(actions, "Открыть PNG", lambda: self.open_path(self.result))
-        self.button(
-            actions, "Папка", lambda: self.open_path(self.result.parent if self.result else None)
-        )
-        self.button(actions, "Сохранить копию", self.copy_image)
         quick = QHBoxLayout()
         right.addLayout(quick)
         self.regenerate = self.button(quick, "Перегенерировать", self.regenerate_result)
         self.refine = self.button(quick, "Улучшить качество", self.refine_result)
         self.regenerate.setEnabled(False)
         self.refine.setEnabled(False)
-        self.button(quick, "Изображение → промпт…", self.pick_prompt_image)
+        quick.addStretch()
+        more = QToolButton()
+        more.setText("Ещё")
+        more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(more)
+        menu.addAction("Открыть PNG", lambda: self.open_path(self.result))
+        menu.addAction(
+            "Папка результата", lambda: self.open_path(self.result.parent if self.result else None)
+        )
+        menu.addAction("Сохранить копию", self.copy_image)
+        menu.addAction("Изображение → промпт…", self.pick_prompt_image)
+        more.setMenu(menu)
+        quick.addWidget(more)
         self.queue = QListWidget()
         self.queue.setMaximumHeight(110)
-        right.addWidget(self.queue)
+        self.form.advanced_form.addRow("Очередь", self.queue)
         actions = QHBoxLayout()
-        right.addLayout(actions)
+        self.form.advanced_form.addRow(actions)
         self.button(actions, "Убрать выбранную", self.remove_pending)
         self.button(actions, "Повторить ошибку", self.retry)
+        self.button(actions, "Продолжить очередь", self.resume_queue)
         split = QSplitter()
+        split.setHandleWidth(12)
         split.addWidget(editor)
         split.addWidget(preview)
         split.setSizes([470, 740])
         self.tabs.addTab(split, self.t("Генерация", "Generate"))
+        safe_library = Library(self.project_library(False))
+        self.roleplay = RoleplayPage(self, RoleplayStore(safe_library.path))
+        self.tabs.addTab(self.roleplay, self.t("Ролевой чат", "Roleplay"))
         self.make_models()
         self.make_gallery()
         self.make_editor()
@@ -143,6 +220,7 @@ class Window(QMainWindow, Pages):
         refresh.clicked.connect(lambda: self.spawn(self.discover()))
         self.statusBar().addPermanentWidget(refresh)
         self.apply_theme()
+        self.load_project(False)
 
     def t(self, ru: str, en: str) -> str:
         return en if self.settings.language == "en" else ru
@@ -187,13 +265,33 @@ class Window(QMainWindow, Pages):
     def http(self, endpoint: str) -> httpx.AsyncClient:
         return httpx.AsyncClient(base_url=endpoint, timeout=15, trust_env=False)
 
+    def select_checkpoint(self, checkpoint: str) -> None:
+        self.form.fields["checkpoint"].setCurrentText(checkpoint)
+        self.layout_settings.setValue("checkpoint", checkpoint)
+        if self.prompt_origin and prompt_profile(checkpoint) != prompt_profile(
+            self.prompt_origin[0]
+        ):
+            self.statusBar().showMessage("Составьте промпт для выбранной модели.", 5500)
+
+    def prompt_model(self) -> str:
+        return (
+            self.form.prompt_model.currentData()
+            or self.preferences.fields["text_model"].currentText().strip()
+        )
+
+    @property
+    def prompt_model_key(self) -> str:
+        return "prompt_model_18plus" if self.project_mode else "prompt_model"
+
     async def discover(self) -> None:
         async def comfy():
             async with self.http(self.settings.comfy) as http:
                 client = Comfy(http)
                 await client.stats()
                 self.nodes = await client.nodes()
-                self.form.discover(self.nodes)
+                self.form.discover(self.nodes, self.project.form.get("checkpoint", ""))
+                if self.auto_lora:
+                    self.refresh_lora_rules()
                 self.model_list()
                 return (
                     "ComfyUI ✓"
@@ -203,16 +301,25 @@ class Window(QMainWindow, Pages):
 
         async def ollama():
             async with self.http(self.settings.ollama) as http:
-                models = await Ollama(http).models()
+                client = Ollama(http)
+                models = await client.models()
+                text_models = await client.completion_models(models)
+                fill_model_picker(
+                    self.form.prompt_model,
+                    text_models,
+                    self.layout_settings.value(self.prompt_model_key, "", type=str),
+                    "Из настроек Studio",
+                )
+                self.roleplay.list_models(text_models)
                 for key in ("text_model", "vision_model"):
                     field = self.preferences.fields[key]
                     selected = field.currentText()
                     field.clear()
-                    field.addItems(models)
+                    field.addItems(text_models if key == "text_model" else models)
                     field.setCurrentText(selected)
                 return (
                     "Ollama ✓"
-                    if self.settings.text_model in models
+                    if self.prompt_model() in text_models
                     else "Ollama · нет выбранной модели"
                 )
 
@@ -228,59 +335,275 @@ class Window(QMainWindow, Pages):
         if not self.prompt_task or self.prompt_task.done():
             self.prompt_task = self.spawn(self.compose())
 
+    def compose_from_chat(self, context: str, history: list[dict[str, str]], card=None) -> None:
+        if self.prompt_task and not self.prompt_task.done():
+            raise ValueError("Дождитесь завершения текущего запроса промпта.")
+        if not history:
+            raise ValueError("Сначала начните диалог.")
+        self.prompt_task = self.spawn(self.compose(context, history, card))
+
+    def apply_prompt(
+        self, checkpoint: str, positive: str, negative: str, *, raw=None, source=None
+    ) -> None:
+        self.form.fields["positive"].setPlainText(positive)
+        self.form.fields["negative"].setPlainText(negative)
+        self.prompt_origin = checkpoint, positive.strip()
+        self.prompt_trace = {
+            "source": source
+            if source is not None
+            else self.form.fields["description"].toPlainText(),
+            "raw": raw,
+            "description": self.form.fields["description"].toPlainText(),
+        }
+        profile = prompt_profile(checkpoint, self.form.tags.isChecked())
+        self.statusBar().showMessage(f"Промпт готов · {profile.name}")
+
+    def show_transferred_prompt(self) -> None:
+        self.prompt_transfer += 1
+        self.form.setCurrentWidget(self.form.basic)
+        self.tabs.setCurrentIndex(0)
+
+    def refresh_lora_rules(self) -> None:
+        self.lora_rules = load_rules(self.settings, choices(self.nodes, "LoraLoader", "lora_name"))
+
+    def set_auto_lora(self, enabled: bool) -> None:
+        if enabled:
+            self.refresh_lora_rules()
+        self.auto_lora = enabled
+
+    def automatic_loras(self) -> list[Match]:
+        if not self.auto_lora:
+            return []
+        fields = self.form.fields
+        return match_loras(
+            self.lora_rules,
+            fields["checkpoint"].currentText(),
+            fields["positive"].toPlainText(),
+            fields["description"].toPlainText(),
+            self.form.configured_loras,
+            self.excluded_loras,
+        )
+
+    def set_web_enabled(self, enabled: bool) -> None:
+        self.web_enabled = enabled
+        if not enabled:
+            if self.web_task and not self.web_task.done():
+                self.web_task.cancel()
+                self.web_task = None
+            self.web_results.clear()
+            self.web_selected.clear()
+            self.web_status = ""
+
+    def active_references(self) -> tuple[Reference, ...]:
+        if not self.web_enabled:
+            return ()
+        return tuple(item for item in self.web_results if item.page_id in self.web_selected)
+
+    def start_reference_search(self, query: str, language: str) -> None:
+        if not self.web_enabled:
+            raise ValueError("Сначала включите интернет-справку.")
+        if self.web_task and not self.web_task.done():
+            return
+        self.web_results.clear()
+        self.web_selected.clear()
+        self.web_status = "Ищу в Википедии…"
+        self.web_task = self.spawn(self.lookup_references(query, language))
+
+    async def lookup_references(self, query: str, language: str) -> None:
+        try:
+            async with httpx.AsyncClient(timeout=10, trust_env=False) as http:
+                results = await search_references(http, query, language)
+        except (httpx.HTTPError, ValueError) as error:
+            self.web_status = (
+                str(error)
+                if isinstance(error, ValueError)
+                else "Википедия не ответила. Повторите поиск позже."
+            )
+        else:
+            self.web_results = results
+            self.web_status = "" if results else "Статьи не найдены. Уточните запрос."
+
+    def select_reference(self, identifier: int, active: bool) -> None:
+        if not self.web_enabled or not any(item.page_id == identifier for item in self.web_results):
+            raise ValueError("Источник отсутствует в текущем списке.")
+        if active and (identifier in self.web_selected or len(self.web_selected) < MAX_SELECTION):
+            self.web_selected.add(identifier)
+        elif not active:
+            self.web_selected.discard(identifier)
+
+    def open_reference(self, identifier: int) -> None:
+        for item in self.web_results:
+            if item.page_id == identifier:
+                QDesktopServices.openUrl(QUrl(item.url))
+                return
+
     @property
     def adult_art(self) -> bool:
         return self.form.adult_mode.isChecked()
 
+    @property
+    def explicit_art(self) -> bool:
+        return self.adult_art and self.form.explicit_rating.isChecked()
+
     def update_adult_mode_tooltip(self) -> str:
-        status = "Художественный режим 18+" if self.adult_art else "Обычный режим (SFW)"
+        status = "Режим 18+" if self.adult_art else "Обычный режим (SFW)"
         self.form.adult_mode.setText("◆" if self.adult_art else "◇")
         self.form.adult_mode.setToolTip(f"{status} · Ctrl+Shift+F9")
         self.form.adult_mode.setAccessibleDescription(status)
+        self.form.discuss.setVisible(self.adult_art)
+        self.form.explicit_rating.setVisible(self.adult_art)
+        if not self.adult_art:
+            self.form.explicit_rating.setChecked(False)
         return status
 
     def adult_mode_changed(self) -> None:
+        target = self.adult_art
+        try:
+            if target != self.project_mode:
+                if self.workspace_busy():
+                    raise ValueError("Дождитесь завершения активной задачи перед сменой режима.")
+                self.save_project()
+                self.load_project(target)
+                self.prompt_transfer += 1
+                self.archive_report = []
+        except (OSError, ValueError) as error:
+            self.form.adult_mode.blockSignals(True)
+            self.form.adult_mode.setChecked(self.project_mode)
+            self.form.adult_mode.blockSignals(False)
+            self.update_adult_mode_tooltip()
+            self.error(error)
+            return
         self.statusBar().showMessage(self.update_adult_mode_tooltip(), 3500)
 
-    async def compose(self) -> None:
-        description = self.form.fields["description"].toPlainText().strip()
-        if not description:
+    async def compose(
+        self, context: str = "", transcript: list[dict[str, str]] | None = None, card=None
+    ) -> None:
+        description = (
+            self.form.fields["description"].toPlainText().strip() if transcript is None else context
+        )
+        if not description and transcript is None:
             raise ValueError("Введите исходное описание.")
+        checkpoint = self.form.fields["checkpoint"].currentText()
+        model = self.prompt_model()
+        adult_art = self.adult_art
+        explicit = self.explicit_art
+        references = self.active_references()
         self.form.compose.setEnabled(False)
-        self.statusBar().showMessage("GENERATING_PROMPT")
+        self.statusBar().showMessage("Составляю промпт…")
         try:
             async with self.http(self.settings.ollama) as http:
                 prompt = await Ollama(http).compose(
                     description,
-                    self.preferences.fields["text_model"].currentText(),
+                    model,
                     tags=self.form.tags.isChecked(),
                     cpu=self.settings.cpu,
                     style=self.form.style.text(),
-                    adult_art=self.adult_art,
+                    adult_art=adult_art,
+                    explicit=explicit,
+                    checkpoint=checkpoint,
+                    transcript=transcript,
+                    references=references,
                 )
-            self.form.fields["positive"].setPlainText(prompt.positive_prompt)
-            self.form.fields["negative"].setPlainText(prompt.negative_prompt)
-            self.statusBar().showMessage(f"Промпт готов · {prompt.style}")
-            if self.form.automatic.isChecked():
+            if (
+                checkpoint != self.form.fields["checkpoint"].currentText()
+                or adult_art != self.adult_art
+                or explicit != self.explicit_art
+                or model != self.prompt_model()
+                or references != self.active_references()
+            ):
+                raise ValueError("Модель или режим изменились. Составьте промпт ещё раз.")
+            if transcript is not None:
+                self.form.fields["description"].setPlainText(context)
+                lines = [f"{turn['role']}: {turn['content'][:500]}" for turn in transcript[-6:]]
+                description = context + "\n\n" + "\n".join(lines)
+            positive = prompt.positive_prompt
+            warning = ""
+            if card and card.lora:
+                try:
+                    match = self.character_lora(card.lora, checkpoint)
+                    configured = {item.name: item for item in self.form.configured_loras}
+                    configured[match.lora.name] = match.lora
+                    self.form.set_loras(list(configured.values()))
+                    positive = apply_matches(positive, [match])
+                except ValueError as error:
+                    warning = str(error)
+            self.apply_prompt(
+                checkpoint,
+                positive,
+                prompt.negative_prompt,
+                raw=prompt._raw_prompt,
+                source=description,
+            )
+            if warning:
+                self.statusBar().showMessage(warning)
+            if transcript is not None:
+                self.show_transferred_prompt()
+            elif self.form.automatic.isChecked():
                 self.enqueue()
         finally:
             self.form.compose.setEnabled(True)
 
+    def prepare_generation(self) -> Generation:
+        settings = self.form.settings()
+        if self.prompt_origin:
+            checkpoint, positive = self.prompt_origin
+            if positive == settings.positive and prompt_profile(checkpoint) != prompt_profile(
+                settings.checkpoint
+            ):
+                raise ValueError(
+                    "Этот промпт составлен для другой модели. Составьте его заново или отредактируйте вручную."
+                )
+        matches = self.automatic_loras()
+        positive, negative = apply_defaults(
+            apply_matches(settings.positive, matches),
+            settings.negative,
+            settings.checkpoint,
+            self.form.style.text(),
+        )
+        if self.explicit_art:
+            positive = explicit_rating(positive, settings.checkpoint)
+        loras = {lora.name: lora for lora in settings.loras}
+        loras.update((match.lora.name, match.lora) for match in matches)
+        return settings.model_copy(
+            update={"positive": positive, "negative": negative, "loras": list(loras.values())}
+        )
+
     def enqueue(self, settings: Generation | None = None, edit: tuple | None = None) -> None:
         try:
-            if settings is None:
-                if edit and edit[0] == "upscale":
-                    if not edit[3]:
-                        raise ValueError("Выберите модель upscale.")
-                    settings = Generation(checkpoint="upscale", positive="upscale")
-                else:
-                    settings = self.form.settings()
-            self.pending.append((uuid4().hex, settings, edit))
-            self.show_queue()
-            if self.worker is None or self.worker.done():
-                self.worker = self.spawn(self.run_queue())
-        except ValueError as error:
+            if settings is None and edit and edit[0] == "upscale":
+                if not edit[3]:
+                    raise ValueError("Выберите модель upscale.")
+                settings = Generation(checkpoint="upscale", positive="upscale")
+            self.add_jobs([(settings or self.prepare_generation(), edit)])
+        except (OSError, ValueError) as error:
             self.error(error)
+
+    def add_jobs(self, jobs: list[tuple]) -> None:
+        previous = self.pending
+        self.pending = [
+            *previous,
+            *(
+                (
+                    uuid4().hex,
+                    settings.model_copy(update={"seed": settings.effective_seed(0)}),
+                    edit,
+                )
+                for settings, edit in jobs
+            ),
+        ]
+        try:
+            self.persist_queue()
+        except OSError:
+            self.pending = previous
+            raise
+        self.show_queue()
+        if not self.queue_paused:
+            self.resume_queue()
+
+    def resume_queue(self) -> None:
+        self.queue_paused = False
+        if self.pending and (self.worker is None or self.worker.done()):
+            self.worker = self.spawn(self.run_queue())
 
     def show_queue(self) -> None:
         self.queue.clear()
@@ -293,12 +616,27 @@ class Window(QMainWindow, Pages):
         item = self.queue.currentItem()
         if item:
             identifier = item.data(Qt.ItemDataRole.UserRole)
-            self.pending = [task for task in self.pending if task[0] != identifier]
-            self.show_queue()
+            self.remove_job(identifier)
+
+    def remove_job(self, identifier: str) -> None:
+        previous = self.pending
+        self.pending = [task for task in previous if task[0] != identifier]
+        try:
+            self.persist_queue()
+        except OSError:
+            self.pending = previous
+            raise
+        self.show_queue()
 
     def retry(self) -> None:
         if self.failed:
-            self.enqueue(*self.failed)
+            _, settings, edit = self.failed
+            previous, self.failed = self.failed, None
+            try:
+                self.add_jobs([(settings, edit)])
+            except OSError as error:
+                self.failed = previous
+                self.error(error)
 
     def regenerate_result(self) -> None:
         if self.result_recipe:
@@ -306,6 +644,17 @@ class Window(QMainWindow, Pages):
             self.enqueue(
                 settings.model_copy(update={"seed": -1, "batch_count": 1, "batch_size": 1}), edit
             )
+
+    def variant_with_same_seed(self) -> None:
+        if not self.result_recipe or self.result_recipe[1] or self.seed < 0:
+            return
+        try:
+            settings = self.prepare_generation().model_copy(
+                update={"seed": self.seed, "batch_count": 1, "batch_size": 1}
+            )
+            self.enqueue(settings)
+        except ValueError as error:
+            self.error(error)
 
     def refine_result(self) -> None:
         if self.result and self.result_recipe:
@@ -333,7 +682,15 @@ class Window(QMainWindow, Pages):
 
     async def run_queue(self) -> None:
         while self.pending:
-            _, settings, edit_input = self.pending.pop(0)
+            self.active_job = self.pending.pop(0)
+            _, settings, edit_input = self.active_job
+            try:
+                self.persist_queue()
+            except OSError:
+                self.pending.insert(0, self.active_job)
+                self.active_job = None
+                self.queue_paused = True
+                raise
             self.show_queue()
             self.cancelled.clear()
             started = time.monotonic()
@@ -353,11 +710,11 @@ class Window(QMainWindow, Pages):
                     await generate(
                         comfy,
                         settings,
-                        self.settings.output,
+                        self.project_output,
                         self.library,
                         self.set_generation_state,
                         self.update_progress,
-                        lambda identifier: self.set_inflight(comfy, identifier),
+                        lambda identifier: self.set_inflight(comfy, identifier, settings),
                         lambda path, seed: self.display_generated(path, seed, settings, edit_input),
                         self.cancelled,
                         edit,
@@ -372,15 +729,20 @@ class Window(QMainWindow, Pages):
                     self.progress.setValue(100)
                 await self.load_gallery()
             except Exception as error:
-                self.failed = (settings, edit_input)
+                self.failed = self.active_job
                 self.error(error)
             finally:
                 self.timing_timer.stop()
                 self.generation_started = None
                 self.timing.setText("—")
+                if not self.closing.is_set():
+                    self.active_job = None
+                    self.persist_queue()
 
-    def set_inflight(self, comfy: Comfy, identifier: str) -> None:
+    def set_inflight(self, comfy: Comfy, identifier: str, settings: Generation) -> None:
         self.inflight = (comfy, identifier) if identifier else None
+        if identifier:
+            self.prompt_receipt = settings.model_dump(mode="json") | {"seed": str(settings.seed)}
 
     async def cancel(self) -> None:
         if self.prompt_task and not self.prompt_task.done():
@@ -489,16 +851,43 @@ class Window(QMainWindow, Pages):
 
     def apply_theme(self) -> None:
         theme = "light" if self.settings.theme == "light" else "dark"
-        self.setStyleSheet(resource(f"ui/{theme}.qss").read_text(encoding="utf-8"))
+        stylesheet = "".join(
+            resource(f"ui/{name}.qss").read_text(encoding="utf-8") for name in ("layout", theme)
+        )
+        self.setStyleSheet(stylesheet)
+        self.theme_button.setText("Тёмная тема" if theme == "light" else "Светлая тема")
+
+    def toggle_theme(self) -> None:
+        theme = "dark" if self.settings.theme == "light" else "light"
+        changed = self.settings.model_copy(update={"theme": theme})
+        try:
+            save_settings(self.config, changed, self.workspace)
+        except OSError as error:
+            self.error(error)
+            return
+        self.settings = changed
+        self.preferences.fields["theme"].setCurrentText(theme)
+        self.apply_theme()
 
     def save_preferences(self) -> None:
         try:
             if self.worker and not self.worker.done():
                 raise ValueError("Дождитесь завершения очереди перед изменением настроек.")
             settings = Settings.model_validate(self.preferences.values() | {"first_run": False})
-            library = Library(settings.database)
-            save_settings(self.config, settings)
-            self.settings, self.library = settings, library
+            if settings.database != self.settings.database and any(
+                not chat.send.isEnabled() for chat in self.roleplay.chats
+            ):
+                raise ValueError("Дождитесь ответов в чатах перед сменой файла базы данных.")
+            if self.workspace_busy():
+                raise ValueError("Дождитесь завершения активной задачи перед сохранением настроек.")
+            if settings.database != self.settings.database:
+                self.save_project()
+            prepare_model_dirs(settings)
+            save_settings(self.config, settings, self.workspace)
+            old_database = self.settings.database
+            self.settings = settings
+            if settings.database != old_database:
+                self.load_project(self.project_mode)
             self.apply_theme()
             self.spawn(self.discover())
             self.spawn(self.load_gallery())
@@ -513,8 +902,14 @@ class Window(QMainWindow, Pages):
             if value and field.findText(value) < 0:
                 field.addItem(value)
         self.form.load(settings.model_dump())
+        self.auto_lora = False
+        self.prompt_origin = None
 
     def closeEvent(self, event) -> None:
+        try:
+            self.save_project()
+        except OSError as error:
+            self.error(error)
         self.layout_settings.setValue("geometry", self.saveGeometry())
         self.closing.set()
         super().closeEvent(event)

@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
-    QDialogButtonBox,
     QFileDialog,
     QHBoxLayout,
     QInputDialog,
@@ -20,8 +19,6 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
-    QPlainTextEdit,
-    QVBoxLayout,
 )
 
 from app.config import atomic_write
@@ -33,10 +30,25 @@ from services.images import transform, vision_image
 from services.processes import diagnostics
 from services.workflow import choices
 from ui.dialog import show_dialog
+from ui.discussion import DiscussionDialog
 from ui.lora import LoraEditor
 
 
 class Pages:
+    def open_lora_folder(self) -> None:
+        models = self.settings.comfy_models
+        if models is None and self.settings.comfy_dir is not None:
+            models = self.settings.comfy_dir / "ComfyUI" / "models"
+        if models is None:
+            self.error(ValueError("Укажите каталог моделей Studio в настройках."))
+            return
+        folder = models / "loras"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            self.open_path(folder)
+        except OSError as error:
+            self.error(error)
+
     async def edit_loras(self) -> None:
         self.form.edit_loras.setEnabled(False)
         try:
@@ -47,12 +59,14 @@ class Pages:
                 self.nodes.pop("LoraLoader", None)
                 if "LoraLoader" in nodes:
                     self.nodes["LoraLoader"] = nodes["LoraLoader"]
+                if self.auto_lora:
+                    self.refresh_lora_rules()
                 self.model_list()
             except httpx.HTTPError:
                 status = "ComfyUI не ответил. Показан последний полученный список."
             names = choices(self.nodes, "LoraLoader", "lora_name")
             if not names and not status:
-                status = "ComfyUI не нашёл LoRA. Проверьте папку моделей в настройках."
+                status = "ComfyUI не нашёл LoRA. Добавьте .safetensors через кнопку «Папка» и откройте список снова."
             dialog = LoraEditor(names, self.form.configured_loras, self, status=status)
             if await show_dialog(dialog) == QDialog.DialogCode.Accepted:
                 self.form.set_loras(dialog.settled)
@@ -180,10 +194,10 @@ class Pages:
             if not any(lora.name == name for lora in loras):
                 loras.append(Lora(name=name))
             self.form.set_loras(loras)
-        elif category in {"ckpt_name", "vae_name"}:
-            self.form.fields["checkpoint" if category == "ckpt_name" else "vae"].setCurrentText(
-                name
-            )
+        elif category == "ckpt_name":
+            self.select_checkpoint(name)
+        elif category == "vae_name":
+            self.form.fields["vae"].setCurrentText(name)
         elif category == "model_name":
             self.upscale.setCurrentText(name)
 
@@ -243,12 +257,15 @@ class Pages:
             )
 
     async def load_gallery(self) -> None:
+        library = self.library
         rows = await asyncio.to_thread(
-            self.library.search,
+            library.search,
             self.query.text(),
             self.favorites.isChecked(),
             self.sort.currentIndex() == 0,
         )
+        if library is not self.library:
+            return
         self.gallery.clear()
         for row in rows:
             data = json.loads(row["metadata"])
@@ -329,6 +346,52 @@ class Pages:
         if filename:
             self.request_image_prompt(Path(filename))
 
+    def open_discussion(self) -> None:
+        if self.adult_art:
+            self.spawn(self.discussion())
+
+    async def discussion(self) -> None:
+        dialog = DiscussionDialog(self)
+        history: list[dict[str, str]] = []
+        request = None
+
+        async def answer(question: str) -> None:
+            dialog.set_activity(True)
+            dialog.set_status("Ollama готовит ответ…")
+            model = self.prompt_model()
+            message = {"role": "user", "content": question}
+            try:
+                async with self.http(self.settings.ollama) as http:
+                    reply = await Ollama(http).discuss(
+                        model, [*history[-8:], message], cpu=self.settings.cpu
+                    )
+                history.extend((message, {"role": "assistant", "content": reply}))
+                dialog.show_answer(question, reply)
+                dialog.set_status("")
+            except (httpx.HTTPError, ValueError) as error:
+                self.error(error)
+                dialog.set_status(self.statusBar().currentMessage())
+            finally:
+                dialog.set_activity(False)
+
+        def submit() -> None:
+            nonlocal request
+            question = dialog.question.toPlainText().strip()
+            if not question:
+                return
+            if self.prompt_task and not self.prompt_task.done():
+                dialog.set_status("Дождитесь завершения текущего запроса к Ollama.")
+                return
+            request = self.prompt_task = self.spawn(answer(question))
+
+        dialog.send.clicked.connect(submit)
+        try:
+            await show_dialog(dialog)
+        finally:
+            if request and not request.done():
+                request.cancel()
+                await asyncio.gather(request, return_exceptions=True)
+
     def request_image_prompt(self, source: Path | None) -> None:
         if source is None:
             self.error(ValueError("Выберите изображение для анализа."))
@@ -339,6 +402,8 @@ class Pages:
 
     async def image_prompt(self, source: Path) -> None:
         model = self.preferences.fields["vision_model"].currentText().strip()
+        checkpoint = self.form.fields["checkpoint"].currentText()
+        adult_art = self.adult_art
         self.statusBar().showMessage(f"Читаю изображение через {model or 'Ollama'}…")
         try:
             encoded = await asyncio.to_thread(vision_image, source)
@@ -348,33 +413,24 @@ class Pages:
                     model,
                     cpu=self.settings.cpu,
                     tags=self.form.tags.isChecked(),
-                    adult_art=self.adult_art,
+                    adult_art=adult_art,
+                    checkpoint=checkpoint,
                 )
         except OSError as error:
             raise ValueError("Не удалось открыть изображение. Проверьте формат и файл.") from error
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Приблизительный промпт по изображению")
-        dialog.resize(640, 430)
-        layout = QVBoxLayout(dialog)
-        style = QLabel(f"Распознанный стиль: {prompt.style}", dialog)
-        style.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(style)
-        layout.addWidget(QLabel("Positive prompt", dialog))
-        positive = QPlainTextEdit(prompt.positive_prompt, dialog)
-        layout.addWidget(positive, 2)
-        layout.addWidget(QLabel("Negative prompt", dialog))
-        negative = QPlainTextEdit(prompt.negative_prompt, dialog)
-        layout.addWidget(negative, 1)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, parent=dialog)
-        apply = buttons.addButton("В генерацию", QDialogButtonBox.ButtonRole.AcceptRole)
-        apply.clicked.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-        self.statusBar().showMessage("Промпт по изображению готов")
-        if await show_dialog(dialog) == QDialog.DialogCode.Accepted:
-            self.form.fields["positive"].setPlainText(positive.toPlainText())
-            self.form.fields["negative"].setPlainText(negative.toPlainText())
-            self.tabs.setCurrentIndex(0)
+        if (
+            checkpoint != self.form.fields["checkpoint"].currentText()
+            or adult_art != self.adult_art
+        ):
+            raise ValueError("Модель или режим изменились. Составьте промпт ещё раз.")
+        self.form.fields["description"].setPlainText(prompt.description)
+        self.apply_prompt(
+            checkpoint,
+            prompt.positive_prompt,
+            prompt.negative_prompt,
+            raw=prompt._raw_prompt,
+        )
+        self.show_transferred_prompt()
 
     async def compare_images(self) -> None:
         if not self.source or not self.result:

@@ -22,11 +22,15 @@ info = VSVersionInfo(
     ])]), VarFileInfo([VarStruct("Translation", [1033, 1200])])],
 )
 runtime = {
-    "pyside6-essentials", "shiboken6", "pillow", "pyyaml", "qasync", "httpx", "httpcore",
+    "pyside6-essentials", "pyside6-addons", "shiboken6", "pillow", "pyyaml", "qasync", "httpx", "httpcore",
     "pydantic", "pydantic-core", "websockets", "h11", "certifi", "anyio", "idna",
     "annotated-types", "typing-extensions", "typing-inspection",
 }
-datas = [(str(root / f"ui/{theme}.qss"), "ui") for theme in ("dark", "light")]
+datas = [(str(root / f"ui/{theme}.qss"), "ui") for theme in ("layout", "dark", "light")]
+frontend = root / "frontend/dist"
+if not (frontend / "index.html").is_file() or not (frontend / "app.js").is_file():
+    raise SystemExit("Build the React frontend with npm ci and npm run build in frontend/.")
+datas.append((str(frontend), "frontend/dist"))
 datas += [(str(root / name), "licenses") for name in ("LICENSE", "THIRD_PARTY_NOTICES.md")]
 datas.append((str(root / "resources/studio.ico"), "resources"))
 python_license = Path(sys.base_prefix) / "LICENSE.txt"

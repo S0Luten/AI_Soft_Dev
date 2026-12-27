@@ -4,38 +4,48 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFormLayout,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QTabWidget,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
+from app.prompt_defaults import NEGATIVE
+from app.prompt_profiles import PONY_CHECKPOINT, generation_preset, prompt_profile
 from app.schema import Generation, Lora
 from services.workflow import choices
 
-RESOLUTIONS = ("832 × 1216", "1024 × 1024", "1216 × 832", "768 × 1344", "1344 × 768")
+RESOLUTIONS = ("832 × 1216", "1024 × 1024", "1216 × 832", "768 × 1344", "1344 × 768", "512 × 512")
 
 
-class GenerationForm(QScrollArea):
+class GenerationForm(QTabWidget):
     def __init__(self):
         super().__init__()
-        self.setWidgetResizable(True)
-        body = QWidget()
-        self.setWidget(body)
-        layout = QVBoxLayout(body)
-        form = QFormLayout()
-        layout.addLayout(form)
+        self.setObjectName("generationForm")
+        basic, self.basic = self.add_page("Базовый")
+        advanced, self.advanced = self.add_page("Расширенный")
+        self.advanced_form = advanced_form = QFormLayout()
+        advanced_form.setVerticalSpacing(8)
+        advanced.addLayout(advanced_form)
+        basic_options = QFormLayout()
+        basic.addLayout(basic_options)
+        paired_fields = (
+            ("Ширина × высота", "width", "height"),
+            ("Шаги / CFG", "steps", "cfg"),
+            ("Кадров × пакетов", "batch_size", "batch_count"),
+        )
+        paired_keys = {key for _, first, second in paired_fields for key in (first, second)}
         self.fields = {}
         for key, label in (
-            ("checkpoint", "Checkpoint"),
-            ("description", "Описание · RU / EN"),
-            ("positive", "Positive prompt"),
-            ("negative", "Negative prompt"),
+            ("checkpoint", "Модель изображения"),
+            ("description", "Описание"),
+            ("positive", "Промпт"),
+            ("negative", "Негативный промпт"),
             ("sampler", "Sampler"),
             ("scheduler", "Scheduler"),
             ("vae", "VAE"),
@@ -56,8 +66,7 @@ class GenerationForm(QScrollArea):
                 field.setMinimumContentsLength(12)
             elif key in {"description", "positive", "negative"}:
                 field = QPlainTextEdit()
-                field.setMaximumHeight(76)
-                field.setPlaceholderText(label)
+                field.setMaximumHeight(90)
             elif key == "seed":
                 field = QLineEdit("-1")
             elif key in {"cfg", "denoise"}:
@@ -76,46 +85,109 @@ class GenerationForm(QScrollArea):
                 if key in {"width", "height"}:
                     field.setSingleStep(8)
             self.fields[key] = field
-            form.addRow(QLabel(label), field)
+            field.setAccessibleName(label)
+            if key == "checkpoint":
+                basic_options.addRow(label, field)
+            elif key not in {"description", "positive", "seed"} | paired_keys:
+                advanced_form.addRow(label, field)
+        for label, first, second in paired_fields:
+            row = QHBoxLayout()
+            row.addWidget(self.fields[first], 1)
+            row.addWidget(self.fields[second], 1)
+            advanced_form.addRow(label, row)
         self.compose = QPushButton("Составить промпт")
-        self.compose.setObjectName("primary")
         self.automatic = QCheckBox("Сразу добавить в очередь")
         self.tags = QCheckBox("Формат тегов")
+        self.tags.setToolTip("Модели с собственным форматом тегов используют его автоматически.")
+        self.fields["vae"].setToolTip("Пустое поле использует VAE из checkpoint.")
         self.style = QLineEdit()
-        self.style.setPlaceholderText("Стиль · по умолчанию аниме")
+        self.style.setPlaceholderText("Аниме по умолчанию")
         self.adult_mode = QToolButton()
         self.adult_mode.setObjectName("adultMode")
         self.adult_mode.setText("◇")
         self.adult_mode.setAccessibleName("Режим составления промпта")
         self.adult_mode.setCheckable(True)
-        style_row = QHBoxLayout()
-        style_row.addWidget(self.style, 1)
-        style_row.addWidget(self.adult_mode)
-        layout.insertLayout(0, style_row)
-        options = QHBoxLayout()
-        options.addWidget(self.tags)
-        options.addWidget(self.automatic)
-        options.addStretch()
-        layout.insertWidget(1, self.compose)
-        layout.insertLayout(2, options)
+        self.explicit_rating = QCheckBox("Откровенный рейтинг")
+        self.explicit_rating.setToolTip(
+            "Рейтинг для сцен с явно совершеннолетними вымышленными персонажами."
+        )
+        self.prompt_model = QComboBox()
+        self.discuss = QPushButton("Обсудить")
+        self.discuss.setToolTip("Задать вопрос локальной текстовой модели")
+        actions = QHBoxLayout()
+        actions.addWidget(self.compose)
+        actions.addWidget(self.discuss)
+        actions.addStretch()
+        actions.addWidget(self.adult_mode)
+        description = self.fields["description"]
+        description.setPlaceholderText("Опишите сцену на русском или английском")
+        positive = self.fields["positive"]
+        positive.setPlaceholderText("Готовый промпт можно отредактировать здесь")
+        positive.setMaximumHeight(120)
+        for box in (description, positive):
+            box.setMinimumHeight(78)
+        basic.addWidget(description)
+        basic.addLayout(actions)
+        basic.addWidget(positive)
+        basic.addStretch()
         self.resolution = QComboBox()
         self.resolution.addItems(RESOLUTIONS)
         self.resolution.textActivated.connect(self.set_resolution)
         self.resolution.addItem("Своё разрешение")
-        form.insertRow(
-            form.getWidgetPosition(self.fields["width"])[0], "Пресет размера", self.resolution
-        )
+        basic_options.addRow("Размер", self.resolution)
         for axis in ("width", "height"):
             self.fields[axis].valueChanged.connect(self.sync_resolution)
         self.edit_loras = QPushButton()
-        form.insertRow(1, "LoRA", self.edit_loras)
+        self.open_loras = QPushButton("Папка")
+        self.open_loras.setToolTip("Открыть папку LoRA")
+        lora_row = QHBoxLayout()
+        lora_row.addWidget(self.edit_loras, 1)
+        lora_row.addWidget(self.open_loras)
+        seed_row = QHBoxLayout()
+        seed_row.addWidget(self.fields["seed"], 1)
+        self.seed_lock = QPushButton("Фиксировать seed")
+        seed_row.addWidget(self.seed_lock)
+        advanced_form.addRow("Seed", seed_row)
+        self.model_preset = QPushButton("Параметры модели")
+        self.model_preset.setToolTip(
+            "Применить рекомендованные размер, sampler, scheduler, CFG и VAE."
+        )
+        self.model_preset.hide()
+        advanced_form.insertRow(0, self.model_preset)
+        advanced_form.insertRow(0, "LoRA", lora_row)
+        advanced_form.insertRow(0, self.explicit_rating)
+        advanced_form.insertRow(0, "Стиль", self.style)
+        advanced_form.insertRow(0, "Модель промпта", self.prompt_model)
+        advanced.addWidget(self.tags)
+        advanced.addWidget(self.automatic)
+        advanced.addStretch()
+        checkpoint = self.fields["checkpoint"]
+        checkpoint.currentTextChanged.connect(
+            lambda name: self.model_preset.setVisible(bool(generation_preset(name)))
+        )
+        checkpoint.currentTextChanged.connect(
+            lambda name: checkpoint.setToolTip(f"Профиль промпта · {prompt_profile(name).name}")
+        )
+        self.model_preset.clicked.connect(self.apply_model_preset)
         self.load(
             Generation(checkpoint="-", positive="-").model_dump()
-            | {"checkpoint": "", "positive": ""}
+            | {"checkpoint": "", "positive": "", "negative": ", ".join(NEGATIVE)}
         )
+
+    def add_page(self, label: str) -> tuple[QVBoxLayout, QWidget]:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        scroll.setWidget(body)
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 10, 8, 0)
+        layout.setSpacing(10)
+        self.addTab(scroll, label)
+        return layout, scroll
 
     def set_resolution(self, value: str) -> None:
         if value not in RESOLUTIONS:
+            self.setCurrentWidget(self.advanced)
             self.fields["width"].setFocus()
             return
         width, height = (int(part.strip()) for part in value.split("×"))
@@ -132,7 +204,15 @@ class GenerationForm(QScrollArea):
         self.configured_loras = loras
         self.edit_loras.setText(f"Настроить LoRA · {sum(lora.enabled for lora in loras)}")
 
-    def discover(self, nodes: dict) -> None:
+    def apply_model_preset(self) -> None:
+        for key, value in generation_preset(self.fields["checkpoint"].currentText()).items():
+            field = self.fields[key]
+            if isinstance(field, QComboBox):
+                field.setCurrentText(value)
+            else:
+                field.setValue(value)
+
+    def discover(self, nodes: dict, checkpoint: str = "") -> None:
         for key, node, arg in (
             ("checkpoint", "CheckpointLoaderSimple", "ckpt_name"),
             ("sampler", "KSampler", "sampler_name"),
@@ -143,7 +223,11 @@ class GenerationForm(QScrollArea):
             old = field.currentText()
             field.clear()
             field.addItems(([""] if key == "vae" else []) + choices(nodes, node, arg))
-            preferred = old or {"sampler": "dpmpp_2m", "scheduler": "karras"}.get(key, "")
+            preferred = (old if old and field.findText(old) >= 0 else "") or {
+                "checkpoint": checkpoint if field.findText(checkpoint) >= 0 else PONY_CHECKPOINT,
+                "sampler": "dpmpp_2m",
+                "scheduler": "karras",
+            }.get(key, "")
             if field.findText(preferred) >= 0:
                 field.setCurrentText(preferred)
 
@@ -163,7 +247,7 @@ class GenerationForm(QScrollArea):
         self.set_loras([Lora.model_validate(value) for value in settings.get("loras", [])])
         self.sync_resolution()
 
-    def settings(self) -> Generation:
+    def values(self) -> dict:
         values = {}
         for key, field in self.fields.items():
             if isinstance(field, QComboBox):
@@ -174,5 +258,8 @@ class GenerationForm(QScrollArea):
                 values[key] = field.text()
             else:
                 values[key] = field.value()
-        values["loras"] = self.configured_loras
-        return Generation.model_validate(values)
+        values["loras"] = [lora.model_dump() for lora in self.configured_loras]
+        return values
+
+    def settings(self) -> Generation:
+        return Generation.model_validate(self.values())

@@ -1,6 +1,7 @@
 import random
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints, field_validator
 
 
 class Prompt(BaseModel):
@@ -9,6 +10,45 @@ class Prompt(BaseModel):
     positive_prompt: str = Field(min_length=1, max_length=12000)
     negative_prompt: str = Field(max_length=12000)
     style: str = Field(max_length=300)
+    _raw_prompt: tuple[str, str] | None = PrivateAttr(default=None)
+
+
+class ImagePrompt(Prompt):
+    description: str = Field(min_length=1, max_length=4000)
+
+
+AuditDetail = Annotated[str, StringConstraints(min_length=1, max_length=240)]
+
+
+class PromptAudit(BaseModel):
+    model_config = Prompt.model_config
+    missing: list[AuditDetail] = Field(max_length=8)
+    added: list[AuditDetail] = Field(max_length=8)
+    conflicts: list[AuditDetail] = Field(max_length=8)
+
+
+class TaggedPrompt(BaseModel):
+    model_config = Prompt.model_config
+
+    visual_tags: list[Annotated[str, StringConstraints(min_length=1, max_length=80)]] = Field(
+        min_length=1, max_length=24
+    )
+    negative_prompt: str = Field(max_length=12000)
+    style: str = Field(max_length=300)
+
+    def as_prompt(self) -> Prompt:
+        return Prompt(
+            positive_prompt=", ".join(self.visual_tags),
+            negative_prompt=self.negative_prompt,
+            style=self.style,
+        )
+
+
+class TaggedImagePrompt(TaggedPrompt):
+    description: str = Field(min_length=1, max_length=4000)
+
+    def as_image_prompt(self) -> ImagePrompt:
+        return ImagePrompt(**self.as_prompt().model_dump(), description=self.description)
 
 
 class Lora(BaseModel):
@@ -37,6 +77,11 @@ class Generation(BaseModel):
     denoise: float = Field(1, gt=0, le=1)
     vae: str = ""
     loras: list[Lora] = Field(default_factory=list)
+
+    @field_validator("vae")
+    @classmethod
+    def use_checkpoint_vae_for_legacy_pixel_space(cls, value: str) -> str:
+        return "" if value.casefold() == "pixel_space" else value
 
     def effective_seed(self, index: int) -> int:
         return random.getrandbits(64) if self.seed == -1 else (self.seed + index) % 2**64

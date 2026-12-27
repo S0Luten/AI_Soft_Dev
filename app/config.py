@@ -5,7 +5,7 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 
 class Settings(BaseModel):
@@ -13,6 +13,7 @@ class Settings(BaseModel):
     ollama: str = "http://127.0.0.1:11434"
     text_model: str = "qwen2.5:7b"
     vision_model: str = "qwen2.5vl:3b"
+    roleplay_context: int = Field(8192, ge=2048, le=32768)
     cpu: bool = True
     output: Path
     database: Path
@@ -21,11 +22,13 @@ class Settings(BaseModel):
     comfy_dir: Path | None = None
     ollama_exe: Path | None = None
     ollama_models: Path | None = None
+    comfy_models: Path | None = None
     comfy_model_paths: Path | None = None
     comfy_lora_dir: Path | None = None
     low_vram: bool = False
+    comfy_cpu: bool = False
     auto_start: bool = False
-    theme: str = "dark"
+    theme: str = "light"
     language: str = "ru"
     first_run: bool = True
     releases: str = ""
@@ -52,23 +55,52 @@ class Settings(BaseModel):
         return value.rstrip("/")
 
 
+PATH_SETTINGS = (
+    "output",
+    "database",
+    "logs",
+    "cache",
+    "comfy_dir",
+    "ollama_exe",
+    "ollama_models",
+    "comfy_models",
+    "comfy_model_paths",
+    "comfy_lora_dir",
+)
+
+COMFY_MODEL_DIRS = ("checkpoints", "loras", "vae", "controlnet", "embeddings", "upscale_models")
+
+
+def workspace_defaults(root: Path) -> Settings:
+    data = root / "studio-data"
+    return Settings(
+        output=data / "outputs",
+        database=data / "library.sqlite3",
+        logs=data / "logs",
+        cache=data / "cache",
+        comfy_dir=root / "engines" / "ComfyUI",
+        ollama_exe=root / "engines" / "Ollama" / "ollama.exe",
+        comfy_models=root / "models",
+        ollama_models=root / "models" / "ollama",
+        auto_start=True,
+    )
+
+
+def prepare_model_dirs(settings: Settings) -> None:
+    if settings.comfy_models is not None:
+        for folder in COMFY_MODEL_DIRS:
+            (settings.comfy_models / folder).mkdir(parents=True, exist_ok=True)
+    if settings.ollama_models is not None:
+        settings.ollama_models.mkdir(parents=True, exist_ok=True)
+
+
 def load_settings(path: Path, defaults: Settings) -> Settings:
     if not path.exists():
         return defaults
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError("The settings file must contain a YAML mapping.")
-    for key in (
-        "output",
-        "database",
-        "logs",
-        "cache",
-        "comfy_dir",
-        "ollama_exe",
-        "ollama_models",
-        "comfy_model_paths",
-        "comfy_lora_dir",
-    ):
+    for key in PATH_SETTINGS:
         if isinstance(data.get(key), str) and data[key]:
             data[key] = (path.resolve().parent / data[key]).resolve()
     return Settings.model_validate(defaults.model_dump() | data)
@@ -87,7 +119,14 @@ def atomic_write(path: Path, data: bytes) -> None:
             temp.unlink(missing_ok=True)
 
 
-def save_settings(path: Path, settings: Settings) -> None:
-    atomic_write(
-        path, yaml.safe_dump(settings.model_dump(mode="json"), allow_unicode=True).encode("utf-8")
-    )
+def save_settings(path: Path, settings: Settings, workspace: Path | None = None) -> None:
+    data = settings.model_dump(mode="json")
+    if workspace is not None:
+        root = workspace.resolve()
+        directory = path.resolve().parent
+        if directory.is_relative_to(root):
+            for key in PATH_SETTINGS:
+                value = getattr(settings, key)
+                if value is not None and value.resolve().is_relative_to(root):
+                    data[key] = Path(os.path.relpath(value.resolve(), directory)).as_posix()
+    atomic_write(path, yaml.safe_dump(data, allow_unicode=True).encode("utf-8"))

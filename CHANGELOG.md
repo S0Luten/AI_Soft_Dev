@@ -1,5 +1,80 @@
 # Changelog
 
+## 0.6.0
+
+- Добавлены раздельные рабочие пространства SFW и 18+, карточки персонажей, серии, восстановление очереди, предпроверка и инспектор промпта.
+- Добавлены локальный ZIP-экспорт выбранных кадров, рецепта, карточек, чата и весов, а также импорт с проверкой режима проекта.
+
+## 0.5.4
+
+- Добавлен локальный автоподбор LoRA по описанию и позитивному промпту с проверкой семейства модели и ручным отключением.
+
+## 0.5.3
+
+- Генератор подстраивает предпросмотр под высоту окна. Кнопки остаются видимыми, а длинные настройки прокручиваются внутри редактора.
+- Установщик Windows включает локальную инструкцию по подключению движков и моделей.
+
+## 0.5.2
+
+- Add an opt-in Wikipedia reference panel for prompt composition and roleplay. Send only the separately entered query to Wikipedia and attach only selected extracts to the local request.
+
+## 0.5.1
+
+- Transfer both prompts from chat and image analysis directly to the basic generator.
+- Add checkpoint selection to Advanced and quick LoRA selection to Basic.
+- Support creating additional chats, retain up to 1000 messages per chat, and use the selected model's context limit.
+
+## 0.5.0
+
+- Add a local React interface for generation, roleplay, models, gallery, editor and settings.
+- Apply checkpoint-aware positive and negative prompt defaults and prefer anime styling.
+- Keep the latest scene details across turns and fix the requested Russian glossary translation.
+
+## 0.4.1
+
+- Use checkpoint-specific instructions and response schemas for prompts from text, roleplay and images.
+- Keep checkpoint-specific quality tags with their own model families and flag automatic prompts after a checkpoint family change.
+
+## 0.4.0
+
+- Split generation into Basic and Advanced tabs with shared settings and controls.
+- Add direct access to the LoRA folder and per-session adult rating controls for Pony and Animagine.
+
+## 0.3.2
+
+- Apply Animagine XL rating tags to generated prompts according to the active mode and scene.
+
+## 0.3.1
+
+- Add persistent checkpoint and prompt model selectors and a separate model selector per roleplay chat.
+- Add generation presets and prompt profiles for JANKUN V-Pred and Hentai Diffusion.
+
+## 0.3.0
+
+- Add three persistent roleplay chats with character notes and prompt extraction.
+- Format prompts for the selected checkpoint and preserve the supplied scene details.
+- Prefer Pony Diffusion V6 XL when installed and use Nous Hermes 2 SOLAR for roleplay.
+- Use the checkpoint VAE when saved recipes contain the ComfyUI `pixel_space` placeholder.
+
+## 0.2.3
+
+- Expand the contextual slang dictionary and match common inflected forms and multiword expressions.
+
+## 0.2.2
+
+- Improve context-aware translation of Russian slang and English loanwords, and add an offline dictionary in the adult art discussion dialog.
+
+## 0.2.1
+
+- Add a local discussion dialog for sexuality, consent, relationships and adult themes in art.
+- Show a neutral visual description separately from editable generation prompts in image-to-prompt.
+
+## 0.2.0
+
+- Restyle the desktop UI and add a persistent light/dark switch. New workspaces start in light mode.
+- Keep engines, models, settings, cache and generation history beside the app by default. Relative paths support moving a portable workspace.
+- Document the tested local SDXL and Ollama installation, model locations and download commands.
+
 ## 0.1.5
 
 - Start in SFW on every launch. The discreet diamond beside Style toggles the session's Ollama prompt mode.

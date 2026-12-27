@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from app.config import Settings, atomic_write
+from app.config import COMFY_MODEL_DIRS, Settings, atomic_write, prepare_model_dirs
 
 
 class Processes:
@@ -20,6 +20,12 @@ class Processes:
             return
         env = os.environ.copy()
         env["OLLAMA_NO_CLOUD"] = "1"
+        cache = settings.cache.resolve()
+        temporary = cache / "temp"
+        temporary.mkdir(parents=True, exist_ok=True)
+        env["TEMP"] = env["TMP"] = str(temporary)
+        env["HF_HOME"] = str(cache / "huggingface")
+        env["TORCH_HOME"] = str(cache / "torch")
         address = urlsplit(settings.comfy if engine == "comfy" else settings.ollama)
         cwd = None
         if engine == "comfy":
@@ -28,21 +34,39 @@ class Processes:
             cwd = settings.comfy_dir.resolve()
             script = cwd / "ComfyUI" / "main.py"
             python = cwd / "python_embeded" / "python.exe"
+            standalone = python.is_file()
+            if not standalone:
+                python = cwd / "python_embeded" / "Scripts" / "python.exe"
             if not (python.is_file() and script.is_file()):
-                raise ValueError("Ожидаются python_embeded/python.exe и ComfyUI/main.py.")
+                raise ValueError("В папке ComfyUI не найдены окружение Python или ComfyUI/main.py.")
             arguments = [
                 str(python),
                 "-s",
                 str(script),
-                "--windows-standalone-build",
+                "--disable-auto-launch",
                 "--disable-all-custom-nodes",
                 "--listen",
                 address.hostname or "127.0.0.1",
                 "--port",
                 str(address.port or 8188),
             ]
-            if settings.low_vram:
+            if standalone:
+                arguments += ["--windows-standalone-build"]
+            if settings.comfy_cpu:
+                arguments += ["--cpu"]
+            elif settings.low_vram:
                 arguments += ["--lowvram"]
+            if settings.comfy_models is not None:
+                prepare_model_dirs(settings)
+                arguments += ["--extra-model-paths-config", str(stage_model_config(settings))]
+                for flag, folder in (
+                    ("--input-directory", "comfy-input"),
+                    ("--output-directory", "comfy-output"),
+                    ("--user-directory", "comfy-user"),
+                ):
+                    managed = cache / folder
+                    managed.mkdir(parents=True, exist_ok=True)
+                    arguments += [flag, str(managed)]
             if settings.comfy_model_paths:
                 paths = settings.comfy_model_paths.resolve()
                 if not paths.is_file():
@@ -55,9 +79,15 @@ class Processes:
             if executable is None or not executable.is_file():
                 raise ValueError("Укажите путь к ollama.exe.")
             arguments = [str(executable.resolve()), "serve"]
+            cwd = executable.resolve().parent
             env["OLLAMA_HOST"] = address.netloc
             if settings.ollama_models:
+                settings.ollama_models.mkdir(parents=True, exist_ok=True)
                 env["OLLAMA_MODELS"] = str(settings.ollama_models.resolve())
+                if os.name == "nt":
+                    profile = cache / "ollama-profile"
+                    profile.mkdir(parents=True, exist_ok=True)
+                    env["USERPROFILE"] = str(profile)
         settings.logs.mkdir(parents=True, exist_ok=True)
         with (settings.logs / f"{engine}-process.log").open("ab") as log:
             launch = asyncio.create_task(
@@ -105,6 +135,22 @@ def stage_lora_config(settings: Settings) -> Path:
         raise ValueError("Указанная папка LoRA не найдена.")
     config = settings.cache.resolve() / "studio-lora-path.yaml"
     content = {"local_ai_studio_loras": {"base_path": str(directory.resolve()), "loras": "."}}
+    atomic_write(config, yaml.safe_dump(content, allow_unicode=True).encode("utf-8"))
+    return config
+
+
+def stage_model_config(settings: Settings) -> Path:
+    directory = settings.comfy_models
+    if directory is None:
+        raise ValueError("Укажите общий каталог моделей.")
+    config = settings.cache.resolve() / "studio-model-paths.yaml"
+    content = {
+        "local_ai_studio": {
+            "base_path": str(directory.resolve()),
+            "is_default": True,
+            **{folder: folder for folder in COMFY_MODEL_DIRS},
+        }
+    }
     atomic_write(config, yaml.safe_dump(content, allow_unicode=True).encode("utf-8"))
     return config
 

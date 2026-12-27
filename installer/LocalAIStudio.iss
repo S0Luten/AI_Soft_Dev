@@ -35,6 +35,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Files]
 Source: "..\dist\LocalAIStudio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\MODELS.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\scripts\import_hd19.py"; DestDir: "{app}\scripts"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Local AI Studio"; Filename: "{app}\LocalAIStudio.exe"
