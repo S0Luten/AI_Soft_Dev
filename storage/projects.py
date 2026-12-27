@@ -45,7 +45,7 @@ def unpack_job(data: list) -> Job:
     identifier, settings, edit = data
     if edit:
         mode, source, mask, model = edit
-        if mode not in {"img2img", "inpaint", "upscale"}:
+        if mode not in {"img2img", "inpaint", "upscale", "controlnet"}:
             raise ValueError("Неизвестный тип задания в очереди.")
         edit = mode, Path(source), Path(mask) if mask else None, model
     return identifier, Generation.model_validate(settings), edit

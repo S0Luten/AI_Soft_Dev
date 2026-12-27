@@ -2,7 +2,7 @@ import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-MEMORY = 1000
+PAGE_SIZE = 80
 
 
 class RoleplayStore:
@@ -69,14 +69,17 @@ class RoleplayStore:
         with self.connection() as db:
             db.execute("UPDATE chats SET context=? WHERE slot=?", (context, slot))
 
-    def history(self, slot: int) -> list[dict[str, str]]:
+    def history(self, slot: int, limit: int = -1) -> list[dict[str, str]]:
         with self.connection() as db:
-            return [
-                {"role": role, "content": content}
-                for role, content in db.execute(
-                    "SELECT role, content FROM messages WHERE slot=? ORDER BY id", (slot,)
-                )
-            ]
+            rows = db.execute(
+                "SELECT role, content FROM messages WHERE slot=? ORDER BY id DESC LIMIT ?",
+                (slot, limit),
+            ).fetchall()
+        return [{"role": role, "content": content} for role, content in reversed(rows)]
+
+    def count(self, slot: int) -> int:
+        with self.connection() as db:
+            return db.execute("SELECT count(*) FROM messages WHERE slot=?", (slot,)).fetchone()[0]
 
     def append_turn(self, slot: int, message: str, reply: str) -> None:
         with self.connection() as db:
@@ -84,17 +87,12 @@ class RoleplayStore:
                 "INSERT INTO messages(slot, role, content) VALUES (?, ?, ?)",
                 ((slot, "user", message), (slot, "assistant", reply)),
             )
-            db.execute(
-                "DELETE FROM messages WHERE slot=? AND id IN "
-                "(SELECT id FROM messages WHERE slot=? ORDER BY id DESC LIMIT -1 OFFSET ?)",
-                (slot, slot, MEMORY),
-            )
 
     def import_chat(self, context: str, turns: list[tuple[str, str]]) -> int:
         with self.connection() as db:
             slot = db.execute("INSERT INTO chats(context) VALUES (?)", (context,)).lastrowid
             db.executemany(
                 "INSERT INTO messages(slot, role, content) VALUES (?, ?, ?)",
-                ((slot, role, content) for role, content in turns[-MEMORY:]),
+                ((slot, role, content) for role, content in turns),
             )
         return slot

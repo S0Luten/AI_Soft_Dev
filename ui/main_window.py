@@ -66,6 +66,7 @@ class Window(QMainWindow, Pages, Projects):
         self.project_mode = False
         self.archive_report = []
         self.cancelled = asyncio.Event()
+        self.frame_review = None
         self.result = self.source = self.mask = None
         self.result_recipe: tuple[Generation, tuple | None] | None = None
         self.prompt_origin: tuple[str, str] | None = None
@@ -288,10 +289,12 @@ class Window(QMainWindow, Pages, Projects):
             async with self.http(self.settings.comfy) as http:
                 client = Comfy(http)
                 await client.stats()
-                self.nodes = await client.nodes()
+                nodes = await client.nodes()
+                rules = await asyncio.to_thread(
+                    load_rules, self.settings, choices(nodes, "LoraLoader", "lora_name")
+                )
+                self.nodes, self.lora_rules = nodes, rules
                 self.form.discover(self.nodes, self.project.form.get("checkpoint", ""))
-                if self.auto_lora:
-                    self.refresh_lora_rules()
                 self.model_list()
                 return (
                     "ComfyUI ✓"
@@ -367,9 +370,24 @@ class Window(QMainWindow, Pages, Projects):
         self.lora_rules = load_rules(self.settings, choices(self.nodes, "LoraLoader", "lora_name"))
 
     def set_auto_lora(self, enabled: bool) -> None:
-        if enabled:
+        if enabled and not self.lora_rules:
             self.refresh_lora_rules()
         self.auto_lora = enabled
+
+    def effective_loras(self, checkpoint, configured, matches):
+        rules = {rule.name: rule for rule in self.lora_rules}
+        selected = {item.name: item for item in configured}
+        selected.update((match.lora.name, match.lora) for match in matches)
+        active = []
+        for name, item in selected.items():
+            rule = rules.get(name)
+            if self.lora_rules and not rule:
+                continue
+            if rule and (rule.family or rule.checkpoints) and not rule.compatible(checkpoint):
+                continue
+            if item.enabled:
+                active.append(Match(item, "", item.trigger or (rule.trigger if rule else "")))
+        return active
 
     def automatic_loras(self) -> list[Match]:
         if not self.auto_lora:
@@ -524,7 +542,6 @@ class Window(QMainWindow, Pages, Projects):
                     configured = {item.name: item for item in self.form.configured_loras}
                     configured[match.lora.name] = match.lora
                     self.form.set_loras(list(configured.values()))
-                    positive = apply_matches(positive, [match])
                 except ValueError as error:
                     warning = str(error)
             self.apply_prompt(
@@ -553,7 +570,7 @@ class Window(QMainWindow, Pages, Projects):
                 raise ValueError(
                     "Этот промпт составлен для другой модели. Составьте его заново или отредактируйте вручную."
                 )
-        matches = self.automatic_loras()
+        matches = self.effective_loras(settings.checkpoint, settings.loras, self.automatic_loras())
         positive, negative = apply_defaults(
             apply_matches(settings.positive, matches),
             settings.negative,
@@ -562,8 +579,7 @@ class Window(QMainWindow, Pages, Projects):
         )
         if self.explicit_art:
             positive = explicit_rating(positive, settings.checkpoint)
-        loras = {lora.name: lora for lora in settings.loras}
-        loras.update((match.lora.name, match.lora) for match in matches)
+        loras = {match.lora.name: match.lora for match in matches}
         return settings.model_copy(
             update={"positive": positive, "negative": negative, "loras": list(loras.values())}
         )
@@ -833,6 +849,7 @@ class Window(QMainWindow, Pages, Projects):
         if self.result:
             formats = {
                 "PNG (*.png)": ".png",
+                "PNG без промпта и метаданных (*.png)": ".png",
                 "JPEG (*.jpg *.jpeg)": ".jpg",
                 "WebP (*.webp)": ".webp",
             }
@@ -843,7 +860,11 @@ class Window(QMainWindow, Pages, Projects):
                 target = Path(name)
                 if target.suffix.lower() not in EXPORT_FORMATS:
                     target = Path(f"{name}{formats[selected]}")
-                self.spawn(asyncio.to_thread(export_image, self.result, target))
+                clean = selected.startswith("PNG без")
+                if clean and target.resolve() == self.result.resolve():
+                    self.error(ValueError("Для чистой копии выберите другое имя файла."))
+                    return
+                self.spawn(asyncio.to_thread(export_image, self.result, target, clean=clean))
 
     def open_path(self, path: Path | None) -> None:
         if path and path.exists():

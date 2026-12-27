@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from clients.ollama import Ollama
-from storage.roleplay import MEMORY, RoleplayStore
+from storage.roleplay import PAGE_SIZE, RoleplayStore
 from ui.model_picker import fill_model_picker
 
 
@@ -83,6 +83,8 @@ class RoleplayChat(QWidget):
             lambda: window.layout_settings.setValue(self.model_key, self.model.currentData())
         )
         layout.addWidget(QLabel("Контекст персонажей и мира"))
+        self.history_limit = PAGE_SIZE
+        self.partial = ""
         self.context = QPlainTextEdit()
         self.context.setPlaceholderText("Имена, роли, место действия и важные факты")
         self.context.setMaximumHeight(72)
@@ -115,7 +117,7 @@ class RoleplayChat(QWidget):
         self.store = store
         self.context.setPlainText(store.context(self.slot))
         self.message.clear()
-        self.render(store.history(self.slot))
+        self.render(store.history(self.slot, PAGE_SIZE))
 
     def render(self, history: list[dict[str, str]]) -> None:
         self.history.setPlainText(
@@ -125,7 +127,9 @@ class RoleplayChat(QWidget):
             )
         )
         self.history.moveCursor(QTextCursor.MoveOperation.End)
-        self.status.setText(f"{len(history)} / {MEMORY} сообщений · в запрос идут свежие реплики")
+        self.status.setText(
+            f"{self.store.count(self.slot)} сообщений · в запрос идут свежие реплики"
+        )
         self.extract.setEnabled(bool(history))
 
     def save_context(self) -> None:
@@ -176,7 +180,20 @@ class RoleplayChat(QWidget):
         references = window.active_references()
         try:
             store.save_context(self.slot, context)
-            history = store.history(self.slot)
+            history = store.history(self.slot, 128)
+            memory = window.layout_settings.value(self.character_key + "_memory", "", type=str)
+            recent = " ".join([entry["content"] for entry in history[-3:]] + [message]).casefold()
+            facts = []
+            for line in memory.splitlines():
+                keys, separator, fact = line.partition("=")
+                if not separator:
+                    facts.append(line)
+                elif any(
+                    key.strip() and key.strip().casefold() in recent for key in keys.split(",")
+                ):
+                    facts.append(fact)
+            if facts:
+                context += "\n" + "\n".join(facts)[:1000]
             async with self.inference, window.http(settings.ollama) as http:
                 client = Ollama(http)
                 model = await client.roleplay_model(fallback, selected)
@@ -190,17 +207,19 @@ class RoleplayChat(QWidget):
                     adult_art=adult_art,
                     context_tokens=tokens,
                     references=references,
+                    on_text=lambda text: setattr(self, "partial", text),
                     explicit=explicit,
                 )
             store.append_turn(self.slot, message, reply)
             if store is self.store:
                 self.message.clear()
-                self.render(store.history(self.slot))
+                self.render(store.history(self.slot, PAGE_SIZE))
                 self.status.setText(self.status.text() + f" · {model} · {tokens} токенов")
         except Exception:
             self.status.setText("Ответ не получен. Черновик можно отправить повторно.")
             raise
         finally:
+            self.partial = ""
             self.send.setEnabled(True)
             self.message.setReadOnly(False)
 
@@ -210,6 +229,8 @@ class RoleplayChat(QWidget):
             card = next(
                 (item for item in self.window.project.characters if item.name == name), None
             )
-            self.window.compose_from_chat(self.read_context(), self.store.history(self.slot), card)
+            self.window.compose_from_chat(
+                self.read_context(), self.store.history(self.slot, 32), card
+            )
         except ValueError as error:
             self.window.error(error)

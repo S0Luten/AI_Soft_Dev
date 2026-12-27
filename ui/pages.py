@@ -59,17 +59,28 @@ class Pages:
                 self.nodes.pop("LoraLoader", None)
                 if "LoraLoader" in nodes:
                     self.nodes["LoraLoader"] = nodes["LoraLoader"]
-                if self.auto_lora:
-                    self.refresh_lora_rules()
+                self.refresh_lora_rules()
                 self.model_list()
             except httpx.HTTPError:
                 status = "ComfyUI не ответил. Показан последний полученный список."
             names = choices(self.nodes, "LoraLoader", "lora_name")
             if not names and not status:
                 status = "ComfyUI не нашёл LoRA. Добавьте .safetensors через кнопку «Папка» и откройте список снова."
-            dialog = LoraEditor(names, self.form.configured_loras, self, status=status)
+            checkpoint = self.form.fields["checkpoint"].currentText()
+            blocked = {
+                rule.name
+                for rule in self.lora_rules
+                if (rule.family or rule.checkpoints) and not rule.compatible(checkpoint)
+            }
+            hidden = [item for item in self.form.configured_loras if item.name in blocked]
+            dialog = LoraEditor(
+                [name for name in names if name not in blocked],
+                [item for item in self.form.configured_loras if item.name not in blocked],
+                self,
+                status=status,
+            )
             if await show_dialog(dialog) == QDialog.DialogCode.Accepted:
-                self.form.set_loras(dialog.settled)
+                self.form.set_loras([*dialog.settled, *hidden])
         finally:
             self.form.edit_loras.setEnabled(True)
 
@@ -187,6 +198,15 @@ class Pages:
     def select_model(self, item: QListWidgetItem) -> None:
         category, name = item.data(Qt.ItemDataRole.UserRole)
         if category == "lora_name":
+            checkpoint = self.form.fields["checkpoint"].currentText()
+            if any(
+                rule.name == name
+                and (rule.family or rule.checkpoints)
+                and not rule.compatible(checkpoint)
+                for rule in self.lora_rules
+            ):
+                self.statusBar().showMessage("LoRA не подходит к текущей модели.")
+                return
             loras = [
                 lora.model_copy(update={"enabled": True}) if lora.name == name else lora
                 for lora in self.form.configured_loras
@@ -456,10 +476,13 @@ class Pages:
             self, "Изображение", "", "Images (*.png *.jpg *.webp)"
         )
         if filename:
+            if kind == "source":
+                self.mask = None
+                self.editor_mask.clear()
             setattr(self, kind, Path(filename))
             getattr(self, f"editor_{kind}").setText(filename)
 
-    def submit_edit(self, mode: str) -> None:
+    def submit_edit(self, mode: str, control: str = "") -> None:
         if not self.source or (mode == "inpaint" and not self.mask):
             self.error(ValueError("Выберите исходное изображение. Для inpainting нужна маска."))
             return
@@ -468,7 +491,7 @@ class Pages:
                 mode,
                 self.source,
                 self.mask if mode == "inpaint" else None,
-                self.upscale.currentText(),
+                control if mode == "controlnet" else self.upscale.currentText(),
             )
         )
         self.tabs.setCurrentIndex(0)

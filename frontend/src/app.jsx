@@ -84,23 +84,48 @@ function Toggle({ label, checked, onChange }) {
 }
 
 function LoraPicker({ data, send }) {
-  const enabled = new Set(data.loras.filter((lora) => lora.enabled).map((lora) => lora.name));
+  const [query, setQuery] = useState("");
+  const [unknown, setUnknown] = useState(false);
   const automatic = new Map(data.autoMatches.map((match) => [match.lora.name, match]));
+  const enabled = new Set(data.loras.filter((item) => item.enabled).map((item) => item.name));
   for (const name of automatic.keys()) enabled.add(name);
-  const available = new Set(data.availableLoras);
-  const names = [...new Set([...data.availableLoras, ...enabled])];
+  const triggers = new Map(data.loras.map((item) => [item.name, item.trigger]));
+  const tags = new Map(data.loras.map((item) => [item.name, item.tags]));
+  const selectable = data.loraCatalog.filter((item) => item.compatible || (!item.family && !item.restricted));
+  const active = selectable.filter((item) => enabled.has(item.name));
+  const visible = selectable.filter((item) => (item.compatible || unknown || enabled.has(item.name)) &&
+    [item.name, triggers.get(item.name) || item.trigger, ...item.aliases, tags.get(item.name)].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
+  const unverified = selectable.length - data.availableLoras.length;
   return <details className="lora-picker">
-    <summary>LoRA{enabled.size ? " · " + enabled.size : ""}{automatic.size > 0 && <span className="lora-auto-mark">авто {automatic.size}</span>}</summary>
+    <summary>LoRA{active.length ? " · " + active.length : ""}{automatic.size > 0 && <span className="lora-auto-mark">авто {automatic.size}</span>}</summary>
     <div className="flow">
       <Toggle label="Автоподбор по сцене" checked={data.autoLora} onChange={(value) => send("auto_lora", value)} />
-      {data.autoLora && !automatic.size && <p className="muted">Подходящих LoRA для этой сцены пока нет.</p>}
-      {names.length ? names.map((name) => {
-        const match = automatic.get(name);
-        const label = available.has(name) ? name : name + " · файл недоступен";
-        return <Toggle key={name} label={match ? <span>{label} <small className="muted">· авто, «{match.alias}»{match.trigger && " · триггер " + match.trigger}</small></span> : label}
-          checked={enabled.has(name)} onChange={(v) => send("lora", [name, "enabled", v])} />;
-      })
-        : <p className="muted">Файлы LoRA появятся после обновления списка.</p>}
+      <p className="muted">{data.checkpointProfile} · подходит {data.availableLoras.length}</p>
+      {unverified > 0 && <Toggle label={"Показать без данных о совместимости · " + unverified} checked={unknown} onChange={setUnknown} />}
+      {selectable.length > 0 && <input type="search" aria-label="Поиск LoRA" placeholder="Имя, тег или триггер" value={query} onChange={(e) => setQuery(e.target.value)} />}
+      {visible.map((item) => {
+        const match = automatic.get(item.name);
+        const trigger = triggers.get(item.name) || item.trigger;
+        return <div className="adapter-row" key={item.name}>
+          <Toggle label={item.name} checked={enabled.has(item.name)} onChange={(v) => send("lora", [item.name, "enabled", v])} />
+          <small>{item.compatible ? [item.family,item.source].filter(Boolean).join(" · ") : "Семейство неизвестно"}{match && " · авто по «" + match.alias + "»"}{trigger && " · триггер " + trigger}</small>
+          {item.compatible && <details><summary>Теги автоподбора</summary>
+            <small>{[...new Set(item.aliases.filter(Boolean))].join(" · ") || "Нет встроенных тегов"}</small>
+            {item.suggestions.length>0 && <><p className="muted">Частые теги обучения. Нажмите, чтобы добавить в автоподбор.</p>
+              <div className="inline">{item.suggestions.map((tag) => {
+                const list=(tags.get(item.name)||"").split(",").map(t=>t.trim()).filter(Boolean);
+                const chosen=list.includes(tag);
+                return <button key={tag} aria-pressed={chosen} onClick={() => send("lora",[item.name,"tags",(chosen ? list.filter(t=>t!==tag) : [...list,tag]).join(", ")])}>{chosen ? "✓ " : "+ "}{tag}</button>;
+              })}</div></>}
+            <label className="text-field"><span>Добавлять в промпт при подключении</span>
+              <input maxLength={240} placeholder={item.trigger || "Триггер из карточки LoRA"} defaultValue={triggers.get(item.name)||""} onBlur={(e) => send("lora",[item.name,"trigger",e.target.value.trim()])} />
+            </label>
+            <input key={tags.get(item.name)} aria-label={"Теги · " + item.name} maxLength={500} placeholder="Свои теги через запятую" defaultValue={tags.get(item.name) || ""} onBlur={(e) => send("lora", [item.name,"tags",e.target.value.trim()])} />
+          </details>}
+        </div>;
+      })}
+      {!visible.length && <p className="muted">{query ? "Совпадений нет" : "Добавь LoRA для выбранной модели и обнови список."}</p>}
+      {enabled.size > active.length && <p className="muted">Отключено для этой модели · {enabled.size - active.length}</p>}
       <div className="inline">
         <button onClick={() => send("lora_folder")}>Папка LoRA</button>
         <button onClick={() => send("discover")}>Обновить список</button>
@@ -110,7 +135,7 @@ function LoraPicker({ data, send }) {
 }
 
 function LoraStrength({ data, send }) {
-  const enabled = [...data.loras.filter((lora) => lora.enabled), ...data.autoMatches.map(({ lora }) => lora)];
+  const enabled = [...data.loras.filter((lora) => lora.enabled && data.loraCatalog.some((item) => item.name === lora.name && (item.compatible || (!item.family && !item.restricted)))), ...data.autoMatches.map(({ lora }) => lora)];
   if (!enabled.length) return null;
   return <section className="flow">
     <h2>Сила LoRA</h2>
@@ -119,8 +144,10 @@ function LoraStrength({ data, send }) {
       <div className="grid-pair">
         {[["strength_model", "Model"], ["strength_clip", "CLIP"]].map(([key, label]) => (
           <label className="select-field" key={key}><span>{label}</span>
-            <input key={lora[key]} aria-label={label + " · " + lora.name} type="number" step="0.05"
-              min="-10" max="10" defaultValue={lora[key]} onBlur={(e) => {
+            <input aria-label={label + " · " + lora.name} type="number" step="0.05"
+              min="-10" max="10" defaultValue={lora[key]} onInput={(e) => {
+                if (e.target.value && e.target.validity.valid) send("lora", [lora.name,key,Number(e.target.value)]);
+              }} onBlur={(e) => {
                 if (e.target.value !== "" && e.target.validity.valid) {
                   send("lora", [lora.name, key, Number(e.target.value)]);
                 } else e.target.value = lora[key];
@@ -220,6 +247,14 @@ function RenderOptions({ data, send, field }) {
       <button onClick={() => field("preset", true)}>Параметры модели</button>
     </div>
     <LoraStrength data={data} send={send} />
+    <details className="lora-picker"><summary>Композиция и второй проход{data.fields.hires > 1 ? " · ×" + data.fields.hires : ""}</summary>
+      <div className="flow">
+        <Select label="Увеличение с детализацией" value={data.fields.hires} options={[["Выключено",1],["×1,25",1.25],["×1,5",1.5],["×2",2]]} onChange={(v) => field("hires",Number(v))} />
+        <p className="muted">Начните с ×1,25 и одного кадра. Второй проход требует больше видеопамяти. Для Inpainting отключите его.</p>
+        <div className="grid-pair">{[["region_left","Слева"],["region_right","Справа"]].map(([key,title]) => <label key={key} className="text-field"><span>{title}</span><input maxLength={800} value={data.fields[key]} placeholder="Теги" onChange={(e) => field(key,e.target.value)} /></label>)}</div>
+        <p className="muted">Общее описание действует на весь кадр. Здесь укажите отличия двух половин, например day и night.</p>
+      </div>
+    </details>
     {data.adult && <Toggle label="Откровенный рейтинг" checked={data.explicit} onChange={(v) => field("explicit", v)} />}
     <div className="grid-pair">
       {Object.entries(data.options).map(([key, options]) => <Select key={key} label={{sampler: "Sampler", scheduler: "Scheduler", vae: "VAE"}[key]} value={data.fields[key]} options={options} onChange={(v) => field(key, v)} />)}
@@ -301,12 +336,15 @@ function Generation({ studio, goTo }) {
       {data.generationBusy && <progress max={data.progress[1] || 1} {...(data.progress[1] ? {value: Math.max(0, data.progress[0])} : {})} />}
       {data.timing && <p className="muted">{data.timing}</p>}
       <div className="inline preview-actions">
+        <button title="Четыре последовательных пакета с разными seed. Сравнить можно в галерее" disabled={!data.fields.positive.trim() || data.promptBusy} onClick={() => send("variants")}>4 варианта</button>
         <button disabled={!data.preview} onClick={() => send("regenerate")}>Перегенерировать</button>
         {data.canReuseSeed && <button title="Один кадр с текущим промптом, настройками и seed результата" onClick={() => send("same_seed_variant")}>Тот же seed</button>}
         <button disabled={!data.canRefine} onClick={() => send("refine")}>Улучшить</button>
-        <button disabled={!data.preview} onClick={() => send("copy_image")}>Сохранить</button>
+        <button title="Для публикации выберите PNG без промпта и метаданных" disabled={!data.preview} onClick={() => send("copy_image")}>Сохранить</button>
         <button disabled={!data.preview} onClick={() => send("open_image")}>Открыть</button>
+        {data.canCheckFrame && <button disabled={data.inspection?.auditBusy || data.generationBusy} onClick={() => send("check_frame")}>{data.inspection?.auditBusy ? "Сверяю…" : "Проверить кадр"}</button>}
       </div>
+      {data.frameReview && <p className="preserve-lines" role="status">{data.frameReview}</p>}
     </section>
     </div>
   </>;
@@ -317,11 +355,18 @@ function Roleplay({ studio, goTo }) {
   const box = useRef(null);
   const entry = studio.snapshot.chats.find((chat) => chat.slot === slot);
   const { chat, field } = studio;
+  const [editing, setEditing] = useState(null);
+  const [search, setSearch] = useState("");
+  const previousHeight = useRef(0);
+  const [group, setGroup] = useState([]);
+  useEffect(() => setGroup([]), [slot,studio.snapshot.adult]);
   const [picked, setPicked] = useState("");
   useEffect(() => setPicked(entry.character), [slot, entry.character]);
   useEffect(() => {
-    if (box.current) box.current.scrollTop = box.current.scrollHeight;
-  }, [slot, entry.history.length, entry.history.at(-1)?.content]);
+    if (box.current) box.current.scrollTop = box.current.scrollHeight - previousHeight.current;
+    previousHeight.current = 0;
+  }, [slot, entry.history.length, entry.history.at(-1)?.content, entry.partial]);
+  useEffect(() => { setEditing(null); setSearch(""); }, [slot]);
   return <>
     <header className="page-title"><div><h1>Ролевой чат</h1><p>Каждый диалог хранит свой контекст</p></div><div className="inline">
       {studio.snapshot.web.enabled && <button className="quiet" onClick={() => goTo("web")}>Источники · {studio.snapshot.web.count}</button>}
@@ -329,21 +374,51 @@ function Roleplay({ studio, goTo }) {
     </div></header>
     <div className="chat-split">
       <section className="panel flow chat-context">
-        <Select label="Диалог" value={slot} options={studio.snapshot.chats.map(({slot: id}) => ["Чат " + id, id])} onChange={(v) => chat(Number(v), "open")} />
+        <Select label="Диалог" value={slot} options={studio.snapshot.chats.map(({slot: id, title}) => [title || "Чат " + id, id])} onChange={(v) => chat(Number(v), "open")} />
+        <label className="text-field"><span>Название</span><input key={slot} maxLength={70} defaultValue={entry.title} placeholder={"Чат " + slot} onBlur={(e) => chat(slot,"title",e.target.value)} /></label>
         <button onClick={() => studio.send("chat_create")}>Новый чат</button>
         <Select label="Текстовая модель · Ollama" value={entry.model} options={entry.models} onChange={(v) => chat(slot, "model", v)} />
         {studio.snapshot.characters.length > 0 && <>
           <Select label="Карточка персонажа" value={picked} blank="Без карточки" options={studio.snapshot.characters.map(({name}) => name)} onChange={setPicked} />
           <button disabled={entry.busy || picked === entry.character} onClick={() => chat(slot, "character", picked)}>{picked ? "Заменить контекст карточкой" : "Отвязать карточку"}</button>
         </>}
+        {studio.snapshot.characters.length > 1 && <details className="lora-picker"><summary>Групповой диалог</summary><div className="flow">
+          {studio.snapshot.characters.map(({name}) => <Toggle key={name} label={name} checked={group.includes(name)} onChange={(v) => setGroup(v ? [...group, name] : group.filter((n) => n !== name))} />)}
+          <button disabled={entry.busy || group.length < 2} onClick={() => chat(slot,"group",group)}>Заменить контекст группой</button>
+        </div></details>}
         {studio.snapshot.adult && <Toggle label="Откровенный ролевой режим" checked={studio.snapshot.explicit} onChange={(value) => field("explicit", value)} />}
         <TextBox label="Контекст персонажей и мира" value={entry.context} placeholder="Имена, отношения, место и текущая сцена" rows={8} onChange={(v) => chat(slot, "context", v)} />
+        <details className="lora-picker"><summary>Память и книга мира</summary>
+          <div className="flow"><p className="muted">Запиши сведения о себе, отношениях и текущей сцене. Для подсказки по ключевым словам используй формат «маяк, башня = здесь живёт смотритель». В ответ попадает до 1000 символов активных записей.</p>
+          <textarea key={slot} rows={6} defaultValue={entry.memory} maxLength={4000} onBlur={(e) => chat(slot,"memory",e.target.value)} />
+          <small>Сохраняется при выходе из поля</small></div>
+        </details>
         <button onClick={() => chat(slot, "save")}>Сохранить контекст</button>
       </section>
       <section className="panel chat-room">
-        <div className="preview-heading"><h2>Чат {slot}</h2><span>{entry.status}</span></div>
+        <div className="preview-heading"><h2>{entry.title || "Чат " + slot}</h2><span>{entry.status}</span></div>
+        <input type="search" placeholder="Поиск в загруженных репликах" value={search} onChange={(e) => setSearch(e.target.value)} />
+        {entry.count > entry.history.length && <button onClick={() => { previousHeight.current = box.current.scrollHeight; chat(slot, "older"); }}>Загрузить предыдущие · {entry.count - entry.history.length}</button>}
         <div ref={box} className="history" aria-live="polite">
-          {entry.history.length ? entry.history.map((turn, i) => <article key={i} className={"bubble " + turn.role}><span>{turn.role === "user" ? "Вы" : "Персонаж"}</span><p>{turn.content}</p></article>) : <div className="blank"><p>Начните диалог</p></div>}
+          {entry.history.map((turn, i) => {
+            const index = entry.count - entry.history.length + i;
+            if (!turn.content.toLowerCase().includes(search.toLowerCase())) return null;
+            return <article key={index} className={"bubble " + turn.role}>
+              <span>{turn.role === "user" ? "Вы" : "Персонаж"}</span>
+              {editing?.index === index ? <>
+                <textarea rows={4} value={editing.text} onChange={(e) => setEditing({index,text:e.target.value})} />
+                <button disabled={!editing.text.trim()} onClick={() => chat(slot,"branch",[index,editing.text])}>Сохранить в новой ветке</button>
+                <button onClick={() => setEditing(null)}>Отмена</button>
+              </> : <p>{turn.content}</p>}
+              <div className="inline">
+                <button disabled={entry.busy} onClick={() => setEditing({index,text:turn.content})}>Изменить</button>
+                <button disabled={entry.busy} onClick={() => chat(slot,"branch",[index,""])}>Создать ветку</button>
+                {turn.role==="assistant" && index>0 && <button disabled={entry.busy} onClick={() => chat(slot,"regenerate",[index,""])}>Другой ответ</button>}
+              </div>
+            </article>;
+          })}
+          {!entry.history.length && !entry.busy && <div className="blank"><p>Начните диалог</p></div>}
+          {entry.partial && <article className="bubble"><span>Персонаж</span><p>{entry.partial}</p></article>}
         </div>
         <TextBox label="Реплика" value={entry.draft} disabled={entry.busy} rows={3} onChange={(v) => chat(slot, "draft", v)} />
         <div className="inline">
@@ -376,9 +451,30 @@ function Models({ studio }) {
   </>;
 }
 
+function Thumbnail({bridge, id}) {
+  const box = useRef(null);
+  const [url,setUrl] = useState("");
+  useEffect(() => {
+    const channel = bridge.current;
+    const ready = (key,src) => { if (key===id) setUrl(src); };
+    channel.thumbnailReady.connect(ready);
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        observer.disconnect();
+        channel.requestThumbnail(id);
+      }
+    });
+    observer.observe(box.current);
+    return () => { observer.disconnect(); channel.thumbnailReady.disconnect(ready); };
+  },[id,bridge]);
+  return <div ref={box} className="thumb">{url && <img alt="" src={url} />}</div>;
+}
+
 function Gallery({ studio, goTo }) {
   const { snapshot: data, send, field } = studio;
   const [selected, setSelected] = useState("");
+  const [grid,setGrid] = useState(true);
+  const timed = data.gallery.filter(r => r.hasImage && typeof r.seconds === "number");
   const current = data.gallery.find((row) => row.id === selected);
   const actions = [
     ["open", "Открыть"], ["favorite", current?.favorite ? "Убрать из избранного" : "В избранное"],
@@ -393,9 +489,13 @@ function Gallery({ studio, goTo }) {
         <Toggle label="Избранное" checked={data.galleryFavorites} onChange={(v) => field("galleryFavorites", v)} />
       </form>
       <Select label="Порядок" options={[["Сначала новые", 0], ["Сначала старые", 1]]} value={data.gallerySort} onChange={(v) => field("gallerySort", Number(v))} />
-      {data.gallery.length ? <div className="gallery-list">
+      <div className="inline"><Toggle label="Сетка" checked={grid} onChange={setGrid} />
+        {timed.length > 0 && <span className="muted">{timed.length} с замером · в среднем на пакет {(timed.reduce((sum,row) => sum + row.seconds,0)/timed.length).toFixed(1)} с</span>}</div>
+      {data.gallery.length ? <div className={"gallery-list" + (grid ? " tiles" : "")}>
         {data.gallery.map((row) => <button key={row.id} className="model-row gallery-row" aria-pressed={selected === row.id}
           onClick={() => setSelected(row.id)} onDoubleClick={() => send("gallery_action", ["open", row.id])}>
+          {grid && row.hasImage && <Thumbnail id={row.id} bridge={studio.bridge} />}
+          {grid && <small>Seed {row.seed} {row.seconds && " · " + row.seconds + " с"}</small>}
           <strong>{row.favorite ? "★ " : ""}{row.checkpoint}</strong><span>{row.date} · {row.state}</span>
         </button>)}
       </div> : <p className="muted">Изображения появятся здесь после генерации</p>}
@@ -410,6 +510,7 @@ function Gallery({ studio, goTo }) {
 }
 
 function Editor({ studio, goTo }) {
+  const [control,setControl] = useState("");
   const { snapshot: data, send, field } = studio;
   const item = data.editor;
   return <>
@@ -419,6 +520,7 @@ function Editor({ studio, goTo }) {
         <h2>Исходник и маска</h2>
         <button onClick={() => send("pick_source")}>Выбрать исходник</button>
         <p className="muted">{item.source || "Изображение не выбрано"}</p>
+        <button disabled={!item.source} onClick={() => send("draw_mask")}>Нарисовать маску кистью</button>
         <button onClick={() => send("pick_mask")}>Выбрать PNG-маску</button>
         <p className="muted">{item.mask || "Белое на маске обозначает область правки"}</p>
         <div className="inline">
@@ -434,6 +536,11 @@ function Editor({ studio, goTo }) {
           <button disabled={!item.source || !item.mask} onClick={() => { send("inpaint"); goTo("generation"); }}>Inpainting</button>
         </div>
         <Select label="Модель Upscale" options={item.upscaleOptions} value={item.upscale} blank={item.upscaleOptions.length ? undefined : "Нет модели"} onChange={(v) => field("upscale", v)} />
+        <details className="lora-picker"><summary>ControlNet · готовая карта</summary><div className="flow">
+          <p className="muted">Выберите карту позы, глубины или контуров как исходник и соответствующую модель. Сила 0,8. Препроцессор не применяется.</p>
+          {item.controls.length ? <Select label="ControlNet" options={item.controls} value={control} blank="Выберите модель" onChange={setControl} /> : <p>Положите веса в папку controlnet в каталоге моделей ComfyUI и обновите список.</p>}
+          <button disabled={!item.source || !item.controls.includes(control)} onClick={() => {send("controlnet",control); goTo("generation");}}>По карте ControlNet</button>
+        </div></details>
         <button disabled={!item.source || !item.upscale} onClick={() => { send("upscale"); goTo("generation"); }}>Upscale</button>
         <label className="select-field"><span>Обрезка</span><input placeholder="x1, y1, x2, y2" value={item.crop} onChange={(e) => field("crop", e.target.value)} /></label>
         <button disabled={!item.source} onClick={() => send("transform")}>Обрезать / изменить размер → PNG</button>
@@ -517,6 +624,21 @@ const blankCharacter = { name: "", persona: "", visual: "", lora: "" };
 function Projects({ studio }) {
   const { snapshot: data, send } = studio;
   const [card, setCard] = useState(blankCharacter);
+  const [notice, setNotice] = useState("");
+  async function importCard(file) {
+    if (!file) return;
+    try {
+      if (file.size > 2000000) throw new Error();
+      const raw = JSON.parse(await file.text());
+      if (!["chara_card_v2","chara_card_v3"].includes(raw.spec)) throw new Error();
+      const {name,description,personality,scenario,extensions} = raw.data;
+      if (typeof name !== "string" || !name.trim()) throw new Error();
+      const persona = [description,personality,scenario].filter((s) => typeof s === "string").join("\n");
+      setOriginal("");
+      setCard({name:name.trim().slice(0,80), persona:persona.slice(0,1500), visual:String(extensions?.studio_visual || "").slice(0,500), lora:""});
+      setNotice("Проверьте черновик перед сохранением. " + (persona.length > 1500 ? "Описание сокращено до 1500 символов. " : "") + "Одноимённая карточка будет заменена.");
+    } catch { setNotice("Нужна JSON-карточка V2 или V3 размером до 2 МБ."); }
+  }
   const [original, setOriginal] = useState("");
   const [scenes, setScenes] = useState(() => data.series.join("\n"));
   const [sceneCard, setSceneCard] = useState("");
@@ -542,9 +664,14 @@ function Projects({ studio }) {
     <div className="model-grid">
       <section className="panel flow">
         <h2>Карточки персонажей</h2>
+        <details className="lora-picker"><summary>Импорт SillyTavern · JSON V2 / V3</summary>
+          <div className="flow"><p className="muted">Загрузятся имя, описание, характер и сценарий.</p>
+          <input type="file" accept=".json" onChange={(e) => { importCard(e.target.files[0]); e.target.value = ""; }} />
+          {notice && <small role="status">{notice}</small>}</div>
+        </details>
         <Select label="Карточка" value={original} blank="Новая карточка" options={names} onChange={choose} />
         <label className="text-field"><span>Имя</span><input value={card.name} maxLength={80} onChange={(e) => setCardField("name", e.target.value)} /></label>
-        <TextBox label="Роль, характер и границы сцены" value={card.persona} onChange={(v) => setCardField("persona", v)} />
+        <TextBox label="Роль и характер" value={card.persona} onChange={(v) => setCardField("persona", v)} />
         <TextBox label="Постоянные детали внешности" value={card.visual} rows={3} onChange={(v) => setCardField("visual", v)} />
         <Select label="LoRA персонажа" value={card.lora} blank="Без LoRA" options={[...new Set([...data.availableLoras, ...(card.lora ? [card.lora] : [])])]} onChange={(v) => setCardField("lora", v)} />
         <button className="primary" disabled={!card.name.trim()} onClick={() => {

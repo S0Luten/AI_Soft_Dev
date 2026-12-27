@@ -23,17 +23,18 @@ class LoraEditor(QDialog):
         self.available = set(names)
         self.configured_names = {lora.name for lora in loras}
         self.message = QLabel(
-            status or "Включите LoRA для выбранной модели. Триггерные слова добавьте в промпт."
+            status
+            or "Включите LoRA для выбранной модели. Триггер добавляется автоматически при генерации."
         )
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Найти LoRA по имени файла")
+        self.search.setPlaceholderText("Имя, тег или триггер")
         self.search.textChanged.connect(self.filter_rows)
         layout.addWidget(self.search)
-        self.table = QTableWidget(0, 6)
+        self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(
-            ["Включена", "Файл", "Strength model", "Strength CLIP", "Описание", "Теги"],
+            ["Включена", "Файл", "Strength model", "Strength CLIP", "Описание", "Теги", "Триггер"],
         )
         self.table.horizontalHeader().setStretchLastSection(True)
         layout.addWidget(self.table)
@@ -71,7 +72,15 @@ class LoraEditor(QDialog):
         enabled.setCheckState(Qt.CheckState.Checked if lora.enabled else Qt.CheckState.Unchecked)
         self.table.setItem(index, 0, enabled)
         for column, value in enumerate(
-            (lora.name, lora.strength_model, lora.strength_clip, lora.description, lora.tags), 1
+            (
+                lora.name,
+                lora.strength_model,
+                lora.strength_clip,
+                lora.description,
+                lora.tags,
+                lora.trigger,
+            ),
+            1,
         ):
             item = QTableWidgetItem(str(value))
             if column == 1:
@@ -87,7 +96,7 @@ class LoraEditor(QDialog):
             data = {
                 field: self.table.item(row, column).text()
                 for column, field in enumerate(
-                    ("name", "strength_model", "strength_clip", "description", "tags"), 1
+                    ("name", "strength_model", "strength_clip", "description", "tags", "trigger"), 1
                 )
             }
             data["enabled"] = self.table.item(row, 0).checkState() == Qt.CheckState.Checked
@@ -108,7 +117,9 @@ class LoraEditor(QDialog):
 
     def filter_rows(self, query: str) -> None:
         for index in range(self.table.rowCount()):
-            match = query.casefold() in self.table.item(index, 1).text().casefold()
+            match = any(
+                query.casefold() in self.table.item(index, i).text().casefold() for i in (1, 5, 6)
+            )
             self.table.setRowHidden(index, not match)
 
     def move(self, offset: int) -> None:

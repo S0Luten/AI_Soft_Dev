@@ -9,7 +9,8 @@ from app.prompt_profiles import PONY_CHECKPOINT
 from app.schema import Generation, Lora
 from clients.comfyui import Comfy
 from clients.ollama import Ollama
-from services.lora_matching import Match, apply_matches, checkpoint_family, load_rules
+from services.images import vision_image
+from services.lora_matching import Match, apply_matches, checkpoint_family, load_rules, match_loras
 from services.preflight import inspect_generation
 from services.project_archive import (
     ArchivedChat,
@@ -107,6 +108,7 @@ class Projects:
         write_json(self.project_path(self.project_mode) / "project.json", self.project.model_dump())
 
     def reset_preview(self) -> None:
+        self.frame_review = None
         self.result = self.result_recipe = None
         self.seed = -1
         self.image.clear()
@@ -150,7 +152,7 @@ class Projects:
         self.save_project()
 
     def series_from_chat(self, chat) -> None:
-        turns = chat.store.history(chat.slot)
+        turns = chat.store.history(chat.slot, 12)
         scenes = [
             " ".join(turn["content"].split())[:700] for turn in turns if turn["role"] == "assistant"
         ]
@@ -174,10 +176,8 @@ class Projects:
         card = next((item for item in self.project.characters if item.name == name), None)
         description_prefix = f"{card.name}. {card.visual}. " if card else ""
         loras = {lora.name: lora for lora in base.loras}
-        matches = []
         if card and card.lora:
             match = self.character_lora(card.lora, base.checkpoint)
-            matches.append(match)
             loras[card.lora] = match.lora
         self.statusBar().showMessage("Составляю промпты серии…")
         queued = []
@@ -198,12 +198,26 @@ class Projects:
                     adult_art=self.project_mode,
                     explicit=explicit,
                 )
+                manual = list(loras.values())
+                automatic = (
+                    match_loras(
+                        self.lora_rules,
+                        base.checkpoint,
+                        prompt.positive_prompt,
+                        source,
+                        manual,
+                        self.excluded_loras,
+                    )
+                    if self.auto_lora
+                    else []
+                )
+                matches = self.effective_loras(base.checkpoint, manual, automatic)
                 shot = base.model_copy(
                     update={
                         "description": source,
                         "positive": apply_matches(prompt.positive_prompt, matches),
                         "negative": prompt.negative_prompt,
-                        "loras": list(loras.values()),
+                        "loras": [match.lora for match in matches],
                         "seed": base_seed if same_seed else (base_seed + index) % (2**64),
                     }
                 )
@@ -212,9 +226,8 @@ class Projects:
 
     def character_lora(self, name: str, checkpoint: str) -> Match:
         available = choices(self.nodes, "LoraLoader", "lora_name")
-        family = checkpoint_family(checkpoint)
         rules = load_rules(self.settings, [name] if name in available else [])
-        if not family or not rules or rules[0].family != family:
+        if not rules or not rules[0].compatible(checkpoint):
             raise ValueError(f"LoRA карточки отсутствует или не подходит к checkpoint: {name}")
         lora = next(
             (
@@ -224,7 +237,7 @@ class Projects:
             ),
             Lora(name=name),
         )
-        return Match(lora, "", rules[0].trigger)
+        return Match(lora, "", lora.trigger or rules[0].trigger)
 
     async def check_preflight(self) -> None:
         self.preflight = None
@@ -271,6 +284,22 @@ class Projects:
         if self.prompt_trace and description == self.prompt_trace["description"]:
             return self.prompt_trace["source"]
         return description
+
+    def start_frame_check(self):
+        if self.result and self.result_recipe and (not self.audit_task or self.audit_task.done()):
+            recipe, _ = self.result_recipe
+            self.audit_task = self.spawn(
+                self.check_frame(self.result, recipe.description or recipe.positive)
+            )
+
+    async def check_frame(self, path, description):
+        self.frame_review = None
+        model = self.preferences.fields["vision_model"].currentText().strip()
+        image = await asyncio.to_thread(vision_image, path)
+        async with self.http(self.settings.ollama) as http:
+            text = await Ollama(http).check_frame(model, image, description, cpu=self.settings.cpu)
+        if path == self.result:
+            self.frame_review = (path, text)
 
     def start_prompt_audit(self) -> None:
         if not self.audit_task or self.audit_task.done():

@@ -6,7 +6,7 @@ from functools import partial
 from pathlib import Path
 
 from PIL import Image
-from PySide6.QtCore import QObject, Qt, QUrl, Slot
+from PySide6.QtCore import QObject, Qt, QUrl, Signal, Slot
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import (
     QWebEnginePage,
@@ -31,6 +31,7 @@ from app.version import VERSION
 from services.references import MAX_SELECTION
 from services.workflow import choices
 from ui.generation import RESOLUTIONS
+from ui.mask import draw_mask
 
 
 def combo_names(combobox: QComboBox) -> list[str]:
@@ -52,10 +53,40 @@ class AssetsOnly(QWebEngineUrlRequestInterceptor):
             info.block(True)
 
 
+def thumbnail(path):
+    try:
+        with Image.open(path) as image:
+            image.thumbnail((360, 360))
+            stream = io.BytesIO()
+            image.convert("RGB").save(stream, "JPEG", quality=86)
+            return "data:image/jpeg;base64," + base64.b64encode(stream.getvalue()).decode("ascii")
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return ""
+
+
 class StudioBridge(QObject):
+    thumbnailReady = Signal(str, str)
+
+    @Slot(str)
+    def requestThumbnail(self, identifier):
+        gallery = self.window.gallery
+        for index in range(gallery.count()):
+            row = gallery.item(index).data(Qt.ItemDataRole.UserRole)
+            if row["id"] == identifier and row["path"]:
+                self.window.spawn(self.load_thumbnail(identifier, row["path"], self.window.library))
+                break
+
+    async def load_thumbnail(self, identifier, path, library):
+        async with self.thumbnail_limit:
+            if library is self.window.library and self.page == "gallery":
+                data = await asyncio.to_thread(thumbnail, path)
+                if library is self.window.library:
+                    self.thumbnailReady.emit(identifier, data)
+
     def __init__(self, window, stack: QStackedWidget):
         super().__init__(stack)
         self.window, self.stack = window, stack
+        self.thumbnail_limit = asyncio.Semaphore(2)
         self._preview_path = None
         self._preview_data = ""
         self.page = "generation"
@@ -63,6 +94,11 @@ class StudioBridge(QObject):
         self.actions = {
             "compose": window.compose_prompt,
             "generate": window.enqueue,
+            "variants": lambda: window.enqueue(
+                window.prepare_generation().model_copy(
+                    update={"seed": -1, "batch_size": 1, "batch_count": 4}
+                )
+            ),
             "regenerate": window.regenerate_result,
             "same_seed_variant": window.variant_with_same_seed,
             "refine": window.refine_result,
@@ -82,10 +118,12 @@ class StudioBridge(QObject):
             "retry": window.retry,
             "resume_queue": window.resume_queue,
             "preflight": lambda: window.spawn(window.check_preflight()),
+            "check_frame": window.start_frame_check,
             "audit_prompt": window.start_prompt_audit,
             "catalogue": partial(self.native, 2),
             "gallery_refresh": lambda: window.spawn(window.load_gallery()),
             "pick_source": partial(window.select_file, "source"),
+            "draw_mask": partial(draw_mask, window),
             "pick_mask": partial(window.select_file, "mask"),
             "img2img": partial(window.submit_edit, "img2img"),
             "inpaint": partial(window.submit_edit, "inpaint"),
@@ -122,6 +160,9 @@ class StudioBridge(QObject):
                 fields[key] = field.text()
             else:
                 fields[key] = field.value()
+        catalog = choices(window.nodes, "LoraLoader", "lora_name")
+        if catalog != [rule.name for rule in window.lora_rules]:
+            window.refresh_lora_rules()
         chats = [
             {
                 "slot": chat.slot,
@@ -130,7 +171,15 @@ class StudioBridge(QObject):
                 "draft": chat.message.toPlainText(),
                 "busy": not chat.send.isEnabled(),
                 "status": chat.status.text(),
-                "history": chat.store.history(chat.slot)
+                "partial": chat.partial,
+                "title": window.layout_settings.value(chat.character_key + "_title", "", type=str),
+                "memory": window.layout_settings.value(
+                    chat.character_key + "_memory", "", type=str
+                ),
+                "count": chat.store.count(chat.slot)
+                if self.page == "roleplay" and chat.slot == self.active_chat
+                else 0,
+                "history": chat.store.history(chat.slot, chat.history_limit)
                 if self.page == "roleplay" and chat.slot == self.active_chat
                 else [],
                 "model": chat.model.currentData() or "",
@@ -174,9 +223,28 @@ class StudioBridge(QObject):
                     }
                     for match in window.automatic_loras()
                 ],
-                "availableLoras": choices(window.nodes, "LoraLoader", "lora_name"),
+                "availableLoras": [
+                    rule.name for rule in window.lora_rules if rule.compatible(fields["checkpoint"])
+                ],
+                "loraCatalog": [
+                    {
+                        "name": rule.name,
+                        "family": rule.family,
+                        "source": rule.source,
+                        "trigger": rule.trigger,
+                        "aliases": rule.aliases,
+                        "suggestions": rule.suggestions,
+                        "compatible": rule.compatible(fields["checkpoint"]),
+                        "restricted": bool(rule.checkpoints),
+                    }
+                    for rule in window.lora_rules
+                ],
                 "chats": chats,
                 "activeChat": self.active_chat,
+                "frameReview": window.frame_review[1]
+                if window.frame_review and window.frame_review[0] == window.result
+                else "",
+                "canCheckFrame": bool(window.result and window.result_recipe),
                 "promptTransfer": window.prompt_transfer,
                 "web": {
                     "enabled": window.web_enabled,
@@ -221,7 +289,9 @@ class StudioBridge(QObject):
                 "progress": [window.progress.value(), window.progress.maximum()],
                 "preview": window.result.name if window.result else "",
                 "canRefine": window.refine.isEnabled(),
-                "canReuseSeed": bool(window.result_recipe and not window.result_recipe[1] and window.seed >= 0),
+                "canReuseSeed": bool(
+                    window.result_recipe and not window.result_recipe[1] and window.seed >= 0
+                ),
                 "gallery": self.gallery() if self.page in {"gallery", "project"} else [],
                 "galleryQuery": window.query.text(),
                 "galleryFavorites": window.favorites.isChecked(),
@@ -231,6 +301,9 @@ class StudioBridge(QObject):
                     "mask": window.mask.name if window.mask else "",
                     "crop": window.crop.text(),
                     "upscale": window.upscale.currentText(),
+                    "controls": choices(window.nodes, "ControlNetLoader", "control_net_name")
+                    if "ControlNetApplyAdvanced" in window.nodes
+                    else [],
                     "upscaleOptions": combo_names(window.upscale),
                 },
                 "preferences": self.preferences() if self.page == "settings" else [],
@@ -249,6 +322,8 @@ class StudioBridge(QObject):
                     "id": row["id"],
                     "date": row["created"][:16],
                     "favorite": bool(row["favorite"]),
+                    "seed": str(data.get("seed", "")),
+                    "seconds": data.get("seconds"),
                     "checkpoint": data.get("checkpoint", ""),
                     "state": row["state"],
                     "hasImage": bool(row["path"]) and row["state"] == "COMPLETED",
@@ -310,6 +385,13 @@ class StudioBridge(QObject):
                 self.lora(*json.loads(raw))
             elif action == "auto_lora":
                 self.window.set_auto_lora(bool(json.loads(raw)))
+            elif action == "controlnet":
+                control = json.loads(raw)
+                if control not in choices(
+                    self.window.nodes, "ControlNetLoader", "control_net_name"
+                ):
+                    raise ValueError("Выберите установленную модель ControlNet.")
+                self.window.submit_edit("controlnet", control)
             elif action == "save_character":
                 self.window.save_character(*json.loads(raw))
             elif action == "save_series":
@@ -410,6 +492,46 @@ class StudioBridge(QObject):
             raise ValueError("Выберите чат.")
         if action == "open":
             self.active_chat = slot
+        elif action == "older":
+            chat.history_limit += 80
+        elif action in {"title", "memory"}:
+            self.window.layout_settings.setValue(
+                chat.character_key + "_" + action, str(value)[:4000]
+            )
+        elif action in {"branch", "regenerate"} and chat.send.isEnabled():
+            index, replacement = value
+            history = chat.store.history(slot)
+            if not 0 <= index < len(history):
+                raise ValueError("Реплика не найдена.")
+            if action == "regenerate" and history[index]["role"] == "assistant":
+                index -= 1
+            if index < 0:
+                raise ValueError("Нет исходной реплики.")
+            turn = history[index]
+            draft = replacement.strip() if replacement else turn["content"]
+            if action == "regenerate" and (
+                turn["role"] != "user" or not draft or len(draft) > 1300
+            ):
+                raise ValueError("Проверьте длину реплики.")
+            if action == "branch":
+                turn["content"] = draft
+                index += 1
+            new_slot = chat.store.import_chat(
+                chat.read_context(), [(item["role"], item["content"]) for item in history[:index]]
+            )
+            branch = self.window.roleplay.add_chat(new_slot)
+            self.active_chat = new_slot
+            prefs = self.window.layout_settings
+            for suffix in ("", "_memory"):
+                prefs.setValue(
+                    branch.character_key + suffix, prefs.value(chat.character_key + suffix, "")
+                )
+            prefs.setValue(branch.model_key, chat.model.currentData() or "")
+            branch.list_models(self.window.roleplay.models)
+            prefs.setValue(branch.character_key + "_title", f"Ветка чата {slot}")
+            if action == "regenerate":
+                branch.message.setPlainText(draft)
+                branch.submit()
         elif action == "context":
             chat.context.setPlainText(value)
         elif action == "draft" and chat.send.isEnabled():
@@ -418,6 +540,17 @@ class StudioBridge(QObject):
             chat.submit()
         elif action == "save":
             chat.save_context()
+        elif action == "group" and chat.send.isEnabled():
+            cards = [c for c in self.window.project.characters if c.name in value]
+            if len(cards) < 2:
+                raise ValueError("Выберите хотя бы двух персонажей.")
+            context = "Отыгрывай участников по ситуации, подписывай реплики именами. Не отвечай за пользователя.\n"
+            context += "\n".join(f"{c.name}: {c.persona} {c.visual}" for c in cards)
+            if len(context) > 1800:
+                raise ValueError("Для группы сократите карточки до 1700 символов в сумме.")
+            chat.context.setPlainText(context)
+            chat.save_context()
+            self.window.layout_settings.remove(chat.character_key)
         elif action == "character":
             if value:
                 self.window.use_character(chat, value)
@@ -439,7 +572,7 @@ class StudioBridge(QObject):
         available = choices(self.window.nodes, "LoraLoader", "lora_name")
         if name not in models and name not in available:
             raise ValueError("Файл LoRA отсутствует в списке ComfyUI.")
-        if key not in {"enabled", "strength_model", "strength_clip"}:
+        if key not in {"enabled", "strength_model", "strength_clip", "tags", "trigger"}:
             raise ValueError("Настройка LoRA не поддерживается.")
         if key == "enabled" and value and name not in available:
             raise ValueError("Файл LoRA больше не доступен через ComfyUI.")

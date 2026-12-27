@@ -10,7 +10,9 @@ from app.prompt_profiles import is_animagine, is_hd, is_jankun, is_pony, is_sdxl
 from app.schema import Lora
 
 FAMILIES = {
-    "pony": r"pony(?:[ _.-]*v6(?:[ _.-]*xl)?)?",
+    "anima": r"anima(?:base\d+)?",
+    "illustrious": r"(?:illustrious(?:[ _.-]*xl)?|ilxl|illu)",
+    "pony": r"pdxl|pony(?:[ _.-]*v6(?:[ _.-]*xl)?)?",
     "animagine": r"animagine(?:[ _.-]*xl)?",
     "noobai": r"noob[ _.-]*ai(?:[ _.-]*xl)?",
     "sd15": r"sd[ _.-]*1[ _.-]*5",
@@ -24,6 +26,13 @@ FAMILY_MARKER = re.compile(
 )
 GENERIC = {"anime", "art", "lora", "model", "style", "character", "xl", "v"}
 MAX_AUTO = 2
+# Training checkpoint identifiers from ss_new_sd_model_hash, independent of file names.
+TRAINING_BASES = {
+    "67ab2fd8ec439a89b3fedb15cc65f54336af163c7eb5e4f2acc98f090a29b0b3": "pony",
+    "3e15ba00387db678ab4a099f75771c4f5ac67fda9e7100a01d263eaf30145aa9": "illustrious",
+    "2aa7599554222ee3fb1ba8fbd981babd140b39cbae0e49e6914f286faee18f92": "illustrious",
+    "2337449913e911cb3130558a9662527393afb05acea76ca6bc701a310605e6f6": "illustrious",
+}
 
 
 @dataclass(frozen=True)
@@ -32,6 +41,19 @@ class Rule:
     family: str
     aliases: tuple[str, ...]
     trigger: str = ""
+    checkpoints: tuple[str, ...] = ()
+    source: str = "Имя файла"
+    suggestions: tuple[str, ...] = ()
+
+    def compatible(self, checkpoint: str) -> bool:
+        if not checkpoint:
+            return False
+        key = checkpoint.replace(chr(92), "/").casefold()
+        if self.checkpoints:
+            return key in self.checkpoints and (
+                not self.family or self.family == checkpoint_family(checkpoint)
+            )
+        return bool(self.family and self.family == checkpoint_family(checkpoint))
 
 
 @dataclass(frozen=True)
@@ -69,33 +91,208 @@ def checkpoint_family(name: str) -> str:
     return filename_family(PurePosixPath(name.replace("\\", "/")).stem)
 
 
+def tensor_family(header):
+    if not isinstance(header, dict):
+        return ""
+    if any(
+        key.startswith(
+            (
+                "first_stage_model.decoder.",
+                "conditioner.embedders.",
+                "net.blocks.",
+                "model.diffusion_model.blocks.",
+            )
+        )
+        and key.endswith((".weight", ".weight_scale"))
+        and ".lora_" not in key
+        for key in header
+    ):
+        return "checkpoint"
+    block = "lora_unet_blocks_0_"
+    if any(key.startswith("lora_unet_blocks_") and "_self_attn_v_proj." in key for key in header):
+
+        def dims(suffix):
+            value = header.get(block + suffix)
+            return value.get("shape") if isinstance(value, dict) else None
+
+        down = dims("mlp_layer1.lora_down.weight")
+        up = dims("mlp_layer1.lora_up.weight")
+        if (
+            isinstance(down, list)
+            and isinstance(up, list)
+            and down[-1:] == [2048]
+            and up[:1] == [8192]
+        ):
+            return "anima"
+        if dims("cross_attn_k_proj.lokr_w1") == [8, 8] and dims("cross_attn_k_proj.lokr_w2") == [
+            256,
+            128,
+        ]:
+            return "anima"
+    for key, value in header.items():
+        if not isinstance(value, dict):
+            continue
+        shape = value.get("shape")
+        if not isinstance(shape, list) or len(shape) != 2:
+            continue
+        if key.endswith("attn2_to_k.lora_down.weight"):
+            if shape[-1] == 768:
+                return "sd15"
+            if shape[-1] == 2048:
+                return "sdxl"
+        if (
+            key.endswith(("cross_attn_k_proj.lora_down.weight", "cross_attn.k_proj.lora_A.weight"))
+            and shape[-1] == 1024
+        ):
+            return "anima"
+    return ""
+
+
+def suggested_tags(metadata):
+    try:
+        counts = Counter()
+        groups = json.loads(metadata.get("ss_tag_frequency", "{}"))
+        if isinstance(groups, dict):
+            for values in groups.values():
+                if isinstance(values, dict):
+                    for tag, count in values.items():
+                        if (
+                            isinstance(count, int)
+                            and count > 0
+                            and 2 < len(tag) < 65
+                            and words(tag) not in GENERIC
+                        ):
+                            counts[tag] += count
+        return tuple(tag for tag, _ in counts.most_common(6))
+    except (ValueError, TypeError, RecursionError):
+        return ()
+
+
+def metadata_rule(model: Path, family: str, fallback: str) -> Rule:
+    metadata = {}
+    tensor = ""
+    if model.suffix.lower() == ".safetensors":
+        try:
+            with model.open("rb") as stream:
+                size = int.from_bytes(stream.read(8), "little")
+                if 0 < size <= 4_194_304:
+                    header = json.loads(stream.read(size))
+                    tensor = tensor_family(header)
+                    if isinstance(header, dict) and isinstance(header.get("__metadata__"), dict):
+                        metadata = header["__metadata__"]
+        except (OSError, ValueError, RecursionError):
+            pass
+    info = {}
+    for suffix in (".civitai.info", ".json"):
+        try:
+            with model.with_suffix(suffix).open("rb") as stream:
+                item = json.loads(stream.read(262144))
+            if isinstance(item, dict) and ("trainedWords" in item or "baseModel" in item):
+                info = item
+                break
+        except (OSError, ValueError, RecursionError):
+            continue
+    base = str(info.get("baseModel") or metadata.get("ss_sd_model_name") or "")
+    architecture = str(
+        metadata.get("ss_base_model_version") or metadata.get("modelspec.architecture") or ""
+    ).lower()
+    if tensor == "checkpoint":
+        return Rule(model.name, "checkpoint", (), source="Полная модель")
+    digest = str(metadata.get("ss_new_sd_model_hash", "")).lower()
+    detected = TRAINING_BASES.get(digest) or checkpoint_family(base)
+    if base.casefold().endswith("/67ab2f"):
+        detected = "pony"
+    if "illustrious" in base.casefold():
+        detected = "illustrious"
+    if "anima" in architecture and "animagine" not in architecture:
+        detected = "anima"
+    if "krea" in architecture:
+        detected = "unsupported"
+    if re.search(
+        r"flux|sd3|sd 3|stable-diffusion-v[23]|sd_v2|sd 2\.", base.lower() + " " + architecture
+    ):
+        detected = "unsupported"
+    elif "pony" in base.casefold():
+        detected = "pony"
+    if "sdxl" in architecture or "stable-diffusion-xl" in architecture:
+        detected = detected or "sdxl"
+    if "sd_v1" in architecture or "stable-diffusion-v1" in architecture:
+        detected = "sd15"
+    if tensor in {"sd15", "anima"}:
+        detected = tensor
+    if not detected:
+        detected = tensor
+    if detected and (
+        detected != "sdxl" or family not in {"pony", "animagine", "noobai", "illustrious"}
+    ):
+        family = detected
+    triggers = (
+        info.get("trainedWords")
+        or metadata.get("modelspec.trigger_phrase")
+        or metadata.get("activation text")
+        or metadata.get("ss_trigger_words")
+        or []
+    )
+    if isinstance(triggers, str):
+        triggers = triggers.split(",")
+    if not isinstance(triggers, list):
+        triggers = []
+    tags = tuple(
+        t.strip() for t in triggers[:24] if isinstance(t, str) and 0 < len(t.strip()) <= 120
+    )
+    source = "Метаданные" if detected or tags else "Имя файла"
+    if digest in TRAINING_BASES:
+        source = "Хеш базы обучения"
+    elif tensor and tensor == detected:
+        source = "Структура весов"
+    output = metadata.get("ss_output_name")
+    aliases = (fallback, *tags)
+    if isinstance(output, str) and 2 < len(output) < 100 and not output.isnumeric():
+        aliases = (*aliases, output)
+    return Rule(
+        model.name,
+        family,
+        aliases,
+        tags[0] if tags else "",
+        source=source,
+        suggestions=suggested_tags(metadata),
+    )
+
+
 def read_rule(name: str, roots: tuple[Path, ...]) -> Rule:
     relative = PurePosixPath(name.replace("\\", "/"))
     stem = relative.stem
     family = filename_family(stem)
     remainder = FAMILY_MARKER.sub(" ", stem)
-    remainder = re.sub(r"(?<![^\W_])v\d+(?:[._-]\d+)*(?![^\W_])", " ", remainder, flags=re.I)
+    remainder = re.sub(
+        r"(?<![^\W_])(?:step|v)?\d+(?:[._-]\d+)*(?![^\W_])", " ", remainder, flags=re.I
+    )
     fallback = " ".join(
         word for word in words(remainder).split() if word not in GENERIC and not word.isdecimal()
     )
     if relative.is_absolute() or ".." in relative.parts or ":" in name:
         return Rule(name, "", ())
-    # Read only a small optional text file beside the model, never deserialize model weights.
+    rule = Rule(name, family, (fallback,))
     for root in roots:
         model = root.joinpath(*relative.parts)
         if not model.is_file():
             continue
+        from dataclasses import replace
+
+        rule = replace(metadata_rule(model, family, fallback), name=name)
+        if rule.family == "checkpoint":
+            return rule
         try:
             with model.with_suffix(".studio.json").open("rb") as stream:
                 raw = stream.read(8193)
             if len(raw) > 8192:
                 break
             data = json.loads(raw)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             break
         if not isinstance(data, dict):
             break
-        configured = data.get("base", family)
+        configured = data.get("base", rule.family)
         family = configured if isinstance(configured, str) and configured in FAMILIES else ""
         aliases = data.get("aliases", [])
         if not isinstance(aliases, list):
@@ -105,10 +302,20 @@ def read_rule(name: str, roots: tuple[Path, ...]) -> Rule:
             for value in aliases[:24]
             if isinstance(value, str) and 0 < len(value) <= 120
         )
-        trigger = data.get("trigger", "")
+        trigger = data.get("trigger", rule.trigger)
         trigger = trigger.strip() if isinstance(trigger, str) and len(trigger) <= 120 else ""
-        return Rule(name, family, aliases or (fallback,), trigger)
-    return Rule(name, family, (fallback,))
+        allowed = data.get("checkpoints", [])
+        if (
+            not isinstance(allowed, list)
+            or any(not isinstance(x, str) or not x.strip() for x in allowed)
+            or (configured and not family)
+        ):
+            return Rule(name, "invalid", ())
+        checkpoints = tuple(
+            value.replace(chr(92), "/").casefold() for value in allowed if isinstance(value, str)
+        )
+        return Rule(name, family, aliases or rule.aliases, trigger, checkpoints, "Правило Studio")
+    return rule
 
 
 def load_rules(settings: Settings, names: list[str]) -> list[Rule]:
@@ -129,26 +336,31 @@ def match_loras(
     configured: list[Lora],
     excluded: set[str],
 ) -> list[Match]:
-    family = checkpoint_family(checkpoint)
-    if not family:
+    if not checkpoint:
         return []
     manual = {lora.name: lora for lora in configured}
     sources = words(positive), words(description)
     candidates = []
     for rule in rules:
-        if rule.family != family or rule.name in excluded:
+        if not rule.compatible(checkpoint) or rule.name in excluded:
             continue
         lora = manual.get(rule.name, Lora(name=rule.name, enabled=False))
         if lora.enabled:
             continue
-        phrases = (alias.strip() for alias in (*rule.aliases, *lora.tags.split(","), rule.trigger))
+        phrases = (
+            alias.strip()
+            for alias in (*rule.aliases, *lora.tags.split(","), lora.trigger or rule.trigger)
+        )
         hits = []
         for alias in phrases:
             phrase = words(alias)
             if len(phrase) < 3 or phrase in GENERIC or phrase.isdecimal():
                 continue
             for index, source in enumerate(sources):
-                if contains(source, phrase):
+                if contains(source, phrase) and not any(
+                    contains(source, prefix + phrase)
+                    for prefix in ("без ", "не ", "no ", "without ")
+                ):
                     hits.append(((len(phrase.split()), 1 - index, len(phrase)), phrase, alias))
                     break
         if hits:
@@ -157,7 +369,11 @@ def match_loras(
                 (
                     score,
                     phrase,
-                    Match(lora.model_copy(update={"enabled": True}), alias, rule.trigger),
+                    Match(
+                        lora.model_copy(update={"enabled": True}),
+                        alias,
+                        lora.trigger or rule.trigger,
+                    ),
                 )
             )
     # Skip ambiguous variants that match the same phrase with the same confidence.

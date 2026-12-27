@@ -22,7 +22,7 @@ class Turn(BaseModel):
 
 class ArchivedChat(BaseModel):
     context: str = Field(max_length=1800)
-    history: list[Turn] = Field(max_length=1000)
+    history: list[Turn]
 
 
 class ArchivedFrame(BaseModel):

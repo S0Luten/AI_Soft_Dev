@@ -57,6 +57,9 @@ class GenerationForm(QTabWidget):
             ("batch_size", "Размер пакета"),
             ("batch_count", "Пакетов"),
             ("denoise", "Denoise"),
+            ("hires", "Второй проход ×"),
+            ("region_left", "Левая половина"),
+            ("region_right", "Правая половина"),
         ):
             if key in {"checkpoint", "sampler", "scheduler", "vae"}:
                 field = QComboBox()
@@ -67,6 +70,13 @@ class GenerationForm(QTabWidget):
             elif key in {"description", "positive", "negative"}:
                 field = QPlainTextEdit()
                 field.setMaximumHeight(90)
+            elif key.startswith("region_"):
+                field = QLineEdit()
+                field.setMaxLength(800)
+            elif key == "hires":
+                field = QDoubleSpinBox()
+                field.setRange(1, 2)
+                field.setSingleStep(0.25)
             elif key == "seed":
                 field = QLineEdit("-1")
             elif key in {"cfg", "denoise"}:

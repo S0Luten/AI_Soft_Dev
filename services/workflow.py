@@ -65,7 +65,37 @@ def workflow(settings: Generation, seed: int, nodes: dict, edit: Edit | None = N
             vae = add("VAELoader", vae_name=require("VAELoader", "vae_name", settings.vae))
         positive = add("CLIPTextEncode", clip=clip, text=settings.positive)
         negative = add("CLIPTextEncode", clip=clip, text=settings.negative)
-        if edit:
+        for x, text in ((0.0, settings.region_left), (0.5, settings.region_right)):
+            if text.strip():
+                local = add("CLIPTextEncode", clip=clip, text=text)
+                area = add(
+                    "ConditioningSetAreaPercentage",
+                    conditioning=local,
+                    width=0.5,
+                    height=1.0,
+                    x=x,
+                    y=0.0,
+                    strength=1.0,
+                )
+                positive = add("ConditioningCombine", conditioning_1=positive, conditioning_2=area)
+        if edit and edit.mode == "controlnet":
+            image = add("LoadImage", image=edit.image)
+            control = add(
+                "ControlNetLoader",
+                control_net_name=require("ControlNetLoader", "control_net_name", edit.model),
+            )
+            positive = add(
+                "ControlNetApplyAdvanced",
+                positive=positive,
+                negative=negative,
+                control_net=control,
+                image=image,
+                strength=0.8,
+                start_percent=0.0,
+                end_percent=1.0,
+            )
+            negative = [positive[0], 1]
+        if edit and edit.mode != "controlnet":
             image = add("LoadImage", image=edit.image)
             if edit.mode == "inpaint":
                 latent = add(
@@ -97,6 +127,30 @@ def workflow(settings: Generation, seed: int, nodes: dict, edit: Edit | None = N
             scheduler=require("KSampler", "scheduler", settings.scheduler),
             denoise=settings.denoise,
         )
+        if settings.hires > 1:
+            if edit and edit.mode == "inpaint":
+                raise ValueError("Для точечной правки отключите второй проход.")
+            if max(settings.width, settings.height) * settings.hires > 4096:
+                raise ValueError("Итоговый размер второго прохода превышает 4096 пикселей.")
+            enlarged = add(
+                "LatentUpscaleBy",
+                samples=samples,
+                upscale_method="bislerp",
+                scale_by=settings.hires,
+            )
+            samples = add(
+                "KSampler",
+                model=model,
+                positive=positive,
+                negative=negative,
+                latent_image=enlarged,
+                seed=seed,
+                steps=min(20, settings.steps),
+                cfg=settings.cfg,
+                sampler_name=settings.sampler,
+                scheduler=settings.scheduler,
+                denoise=0.35,
+            )
         image = add("VAEDecode", samples=samples, vae=vae)
     add("SaveImage", images=image, filename_prefix="LocalAIStudio")
     return graph

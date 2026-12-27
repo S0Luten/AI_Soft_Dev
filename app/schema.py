@@ -58,6 +58,7 @@ class Lora(BaseModel):
     strength_clip: float = Field(1, ge=-10, le=10)
     description: str = ""
     tags: str = ""
+    trigger: str = Field("",max_length=240)
 
 
 class Generation(BaseModel):
@@ -74,6 +75,9 @@ class Generation(BaseModel):
     seed: int = Field(-1, ge=-1, le=2**64 - 1)
     batch_size: int = Field(1, ge=1, le=8)
     batch_count: int = Field(1, ge=1, le=100)
+    hires: float = Field(1, ge=1, le=2)
+    region_left: str = Field("", max_length=800)
+    region_right: str = Field("", max_length=800)
     denoise: float = Field(1, gt=0, le=1)
     vae: str = ""
     loras: list[Lora] = Field(default_factory=list)

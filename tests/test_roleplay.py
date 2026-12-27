@@ -7,10 +7,11 @@ from app.prompt_profiles import PONY_CHECKPOINT, PONY_SCORES, format_prompt
 from app.schema import Generation, Prompt
 from clients.ollama import ROLEPLAY_MODEL, Ollama
 from services.workflow import choices, workflow
-from storage.roleplay import MEMORY, RoleplayStore
+from storage.roleplay import RoleplayStore
 
 
-def test_chat_storage_persists_context_and_caps_each_slot(tmp_path):
+def test_chat_storage_retains_old_messages(tmp_path):
+    MEMORY = 1000
     path = tmp_path / "library.sqlite3"
     store = RoleplayStore(path)
     store.save_context(1, "Лаборатория")
@@ -19,8 +20,9 @@ def test_chat_storage_persists_context_and_caps_each_slot(tmp_path):
     for index in range(MEMORY // 2 + 1):
         store.append_turn(1, f"Question {index}", f"Answer {index}")
     reopened = RoleplayStore(path)
-    assert len(reopened.history(1)) == MEMORY
-    assert reopened.history(1)[0]["content"] == "Question 1"
+    assert len(reopened.history(1)) == MEMORY + 2
+    assert reopened.history(1)[0]["content"] == "Question 0"
+    assert reopened.history(1, 2) == reopened.history(1)[-2:]
     assert reopened.history(1)[-1]["content"] == f"Answer {MEMORY // 2}"
     assert reopened.context(1) == "Лаборатория"
     assert reopened.context(2) == "Обсерватория"

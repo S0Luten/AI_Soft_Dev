@@ -54,12 +54,20 @@ def vision_image(source: Path) -> str:
     return b64encode(output.getvalue()).decode("ascii")
 
 
-def export_image(source: Path, target: Path) -> None:
+def export_image(source: Path, target: Path, *, clean: bool = False) -> None:
     image_format = EXPORT_FORMATS.get(target.suffix.lower())
     if image_format is None:
         raise ValueError("Выберите формат PNG, JPEG или WebP.")
     if image_format == "PNG":
-        atomic_write(target, source.read_bytes())
+        if clean:
+            with Image.open(source) as image:
+                pixels = ImageOps.exif_transpose(image).convert("RGBA")
+                pixels.info.clear()
+                buffer = BytesIO()
+                pixels.save(buffer, "PNG")
+                atomic_write(target, buffer.getvalue())
+        else:
+            atomic_write(target, source.read_bytes())
         return
     with Image.open(source) as image:
         output = BytesIO()

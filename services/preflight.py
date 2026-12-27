@@ -36,8 +36,10 @@ def inspect_generation(
             warnings.append(
                 "ComfyUI работает на CPU. Рендер может занять значительно больше времени."
             )
-        elif total and settings.width * settings.height * settings.batch_size > 1_100_000 * (
-            total / 8_000_000_000
+        elif (
+            total
+            and settings.width * settings.height * settings.batch_size * settings.hires** 2
+            > 1_100_000 * (total / 8_000_000_000)
         ):
             warnings.append(
                 "Размер или пакет велики для этой VRAM. При сбое уменьшите размер или число кадров в пакете."
