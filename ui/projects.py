@@ -51,7 +51,13 @@ class Projects:
             self.active_job is not None
             or any(
                 task and not task.done()
-                for task in (self.prompt_task, self.series_task, self.archive_task, self.audit_task)
+                for task in (
+                    self.prompt_task,
+                    self.series_task,
+                    self.archive_task,
+                    self.audit_task,
+                    self.integration_task,
+                )
             )
             or any(not chat.send.isEnabled() for chat in self.roleplay.chats)
         )

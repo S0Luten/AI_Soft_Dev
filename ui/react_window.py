@@ -18,6 +18,7 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QFileDialog,
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
@@ -28,9 +29,11 @@ from app.paths import resource
 from app.prompt_profiles import generation_preset, prompt_profile
 from app.schema import Lora
 from app.version import VERSION
+from services.chat_json import export_history, import_history
 from services.references import MAX_SELECTION
 from services.workflow import choices
 from ui.generation import RESOLUTIONS
+from ui.integration import Integration
 from ui.mask import draw_mask
 
 
@@ -90,6 +93,7 @@ class StudioBridge(QObject):
         self._preview_path = None
         self._preview_data = ""
         self.page = "generation"
+        self.integration = Integration(window)
         self.active_chat = 1
         self.actions = {
             "compose": window.compose_prompt,
@@ -306,6 +310,8 @@ class StudioBridge(QObject):
                     else [],
                     "upscaleOptions": combo_names(window.upscale),
                 },
+                "openSetup": window.open_setup,
+                "integration": self.integration.state() if self.page == "settings" else None,
                 "preferences": self.preferences() if self.page == "settings" else [],
             },
             ensure_ascii=False,
@@ -375,6 +381,10 @@ class StudioBridge(QObject):
         try:
             if action in self.actions:
                 self.actions[action]()
+            elif action == "integrate":
+                self.integration.choose(*json.loads(raw))
+            elif action == "stop_integration":
+                self.integration.stop.set()
             elif action == "field":
                 self.set_field(*json.loads(raw))
             elif action == "chat":
@@ -417,6 +427,8 @@ class StudioBridge(QObject):
                 self.window.open_reference(json.loads(raw))
             elif action == "page":
                 self.page = json.loads(raw)
+                if self.page == "settings":
+                    self.window.open_setup = False
                 if self.page in {"gallery", "project"}:
                     self.window.spawn(self.window.load_gallery())
             elif action == "gallery_action":
@@ -486,12 +498,75 @@ class StudioBridge(QObject):
             else:
                 field.setValue(value)
 
+    def choose_chat_file(self, chat, action):
+        window = self.window
+        if not chat.send.isEnabled() or (window.archive_task and not window.archive_task.done()):
+            raise ValueError("Дождитесь завершения ответа или работы с файлом.")
+        if action == "import_json":
+            name, _ = QFileDialog.getOpenFileName(
+                window, "Открыть историю в новом чате", "", "История чата (*.json *.jsonl)"
+            )
+        else:
+            name, _ = QFileDialog.getSaveFileName(
+                window, "Сохранить историю и память чата", f"chat-{chat.slot}.json", "JSON (*.json)"
+            )
+            if name and not name.lower().endswith(".json"):
+                name += ".json"
+                if Path(name).exists():
+                    raise ValueError(
+                        "Такой JSON уже существует. Выберите его в окне сохранения или задайте новое имя."
+                    )
+        if not name:
+            return
+        path = Path(name)
+        if action == "import_json":
+            job = self.restore_chat(path, chat.store, window.project_mode)
+        else:
+            prefs = window.layout_settings
+            metadata = dict(
+                adult=window.project_mode,
+                context=chat.read_context(),
+                title=prefs.value(chat.character_key + "_title", "", type=str),
+                memory=prefs.value(chat.character_key + "_memory", "", type=str),
+                character=prefs.value(chat.character_key, "", type=str),
+                model=chat.model.currentData() or "",
+            )
+            job = self.write_chat(path, chat.store, chat.slot, metadata)
+        window.statusBar().showMessage("Обрабатываю историю чата…")
+        window.archive_task = window.spawn(job)
+
+    async def write_chat(self, path, store, slot, metadata):
+        count = await asyncio.to_thread(export_history, store, slot, path, metadata)
+        self.window.statusBar().showMessage(
+            f"Чат {slot} · сохранено сообщений — {count} · {path.name}", 8000
+        )
+
+    async def restore_chat(self, path, store, adult):
+        slot, data = await asyncio.to_thread(import_history, store, path, adult)
+        window = self.window
+        page = window.roleplay
+        chat = page.add_chat(slot)
+        prefs = window.layout_settings
+        prefs.setValue(chat.character_key + "_title", data.title)
+        prefs.setValue(chat.character_key + "_memory", data.memory)
+        prefs.setValue(chat.model_key, data.model)
+        chat.list_models(page.models)
+        if any(c.name == data.character for c in window.project.characters):
+            prefs.setValue(chat.character_key, data.character)
+        page.setCurrentWidget(chat)
+        self.active_chat = slot
+        window.statusBar().showMessage(
+            f"Открыт новый чат · загружено сообщений — {len(data.messages)}", 8000
+        )
+
     def chat(self, slot: int, action: str, value: str = "") -> None:
         chat = next((chat for chat in self.window.roleplay.chats if chat.slot == slot), None)
         if chat is None:
             raise ValueError("Выберите чат.")
         if action == "open":
             self.active_chat = slot
+        elif action in {"import_json", "export_json"}:
+            self.choose_chat_file(chat, action)
         elif action == "older":
             chat.history_limit += 80
         elif action in {"title", "memory"}:

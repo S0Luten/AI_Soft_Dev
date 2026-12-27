@@ -14,6 +14,7 @@ from app.config import COMFY_MODEL_DIRS, Settings, atomic_write, prepare_model_d
 class Processes:
     def __init__(self):
         self.owned: dict[str, subprocess.Popen] = {}
+        self.ollama_location = None
 
     async def start(self, engine: str, settings: Settings) -> None:
         if engine in self.owned and self.owned[engine].poll() is None:
@@ -103,6 +104,8 @@ class Processes:
             )
             try:
                 self.owned[engine] = await asyncio.shield(launch)
+                if engine == "ollama":
+                    self.ollama_location = (settings.ollama, settings.ollama_models)
             except asyncio.CancelledError:
                 self.owned[engine] = await launch
                 raise

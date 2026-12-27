@@ -377,6 +377,11 @@ function Roleplay({ studio, goTo }) {
         <Select label="Диалог" value={slot} options={studio.snapshot.chats.map(({slot: id, title}) => [title || "Чат " + id, id])} onChange={(v) => chat(Number(v), "open")} />
         <label className="text-field"><span>Название</span><input key={slot} maxLength={70} defaultValue={entry.title} placeholder={"Чат " + slot} onBlur={(e) => chat(slot,"title",e.target.value)} /></label>
         <button onClick={() => studio.send("chat_create")}>Новый чат</button>
+        <div className="grid-pair">
+          <button disabled={entry.busy || studio.snapshot.archiveBusy} title="Открыть JSON или JSONL в новом чате" onClick={() => chat(slot,"import_json")}>Импорт JSON</button>
+          <button disabled={entry.busy || studio.snapshot.archiveBusy} title="Сохранить всю переписку, контекст и память" onClick={() => chat(slot,"export_json")}>Экспорт JSON</button>
+        </div>
+        <small className="muted">Импорт создаёт новый чат. Экспорт сохраняет всю историю и память открытым текстом.</small>
         <Select label="Текстовая модель · Ollama" value={entry.model} options={entry.models} onChange={(v) => chat(slot, "model", v)} />
         {studio.snapshot.characters.length > 0 && <>
           <Select label="Карточка персонажа" value={picked} blank="Без карточки" options={studio.snapshot.characters.map(({name}) => name)} onChange={setPicked} />
@@ -549,15 +554,81 @@ function Editor({ studio, goTo }) {
   </>;
 }
 
+const setupGroups = [
+  ["Движки", [
+    ["comfy","ComfyUI Portable","Распакованная папка с ComfyUI и python_embeded. Встроенные модели и пользовательские данные не переносятся."],
+    ["ollama","Ollama","Выберите папку или ollama.exe. Папка lib рядом с ним скопируется вместе с программой.","ollama.exe"],
+  ]],
+  ["Модели", [
+    ["checkpoints","Основная модель","Checkpoint для генерации изображений. Например, Pony или SDXL.","Файлы"],
+    ["library","Текст и анализ изображений","Папка с blobs и manifests или один файл GGUF. Для GGUF сначала запустите Ollama из Studio.","Файл GGUF"],
+    ["loras","LoRA","Вместе с весами переносятся соседние файлы тегов и правил Studio.","Файлы"],
+  ]],
+  ["Дополнительные модели", [
+    ["vae","VAE","Декодирование изображения.","Файлы"],
+    ["controlnet","ControlNet","Управление композицией по карте.","Файлы"],
+    ["upscale_models","Upscale","Увеличение разрешения.","Файлы"],
+    ["embeddings","Embeddings","Текстовые эмбеддинги.","Файлы"],
+  ]],
+];
+
+function SetupPanel({ setup, send, archiveBusy, data, field }) {
+  const {busy,progress,result,error,paths,kind} = setup;
+  const percent = progress.total ? Math.min(100,Math.floor(progress.done*100/progress.total)) : null;
+  const disabled = busy || archiveBusy;
+  return <section className="setup-panel flow">
+    <div className="panel flow setup-summary">
+      <div className="preview-heading">
+        <h2>Подключение с компьютера</h2>
+        <div className="inline">
+          <button onClick={() => send("start")} disabled={disabled}>Запустить движки</button>
+          <button onClick={() => send("discover")} disabled={disabled}>Обновить список</button>
+        </div>
+      </div>
+      <p className="muted">Выберите файлы или папку одного типа. Копирование начнётся сразу в указанный ниже каталог. Оригиналы останутся на месте, совпадения по имени будут пропущены. Используйте сборки из доверенных источников.</p>
+      {setup.first && !busy && <small className="muted">Когда всё готово, перейдите в «Основные» и нажмите «Сохранить», чтобы завершить первый запуск.</small>}
+      {busy && <div className="flow">
+        <div className="preview-heading"><span>{progress.name} {percent !== null && " · " + percent + "%"}</span>
+          <button disabled={percent===100 || !!result} onClick={() => send("stop_integration")}>Остановить</button>
+        </div>
+        <progress aria-label="Ход импорта" max={100} {...(percent === null ? {} : {value:percent})} />
+      </div>}
+      {result && <p role="status" className={"setup-result"+(error?" problem":"")}>{result}</p>}
+    </div>
+    {setupGroups.map(([title,items]) => <section key={title} className="flow">
+      <h2>{title}</h2>
+      <div className="model-grid">{items.map(([id,label,hint,file]) => <article className="panel setup-item flow" key={id} aria-busy={busy && kind===id}>
+        <div className="preview-heading"><strong>{label}</strong>
+          <button className="quiet" disabled={!paths[id] || busy} title="Открыть место назначения" onClick={() => send("integrate",[id,"open"])}>Открыть папку ↗</button>
+        </div>
+        <p className="muted">{hint}</p>
+        {id==="checkpoints" && data.checkpoints.length > 0 && <Select label="Модель для генерации" value={data.fields.checkpoint} options={data.checkpoints} onChange={(v) => field("checkpoint",v)} />}
+        {id==="library" && data.textModels.length > 0 && <Select label="Модель промпта" value={data.promptModel} options={data.textModels} blank="Из основных настроек" onChange={(v) => field("promptModel",v)} />}
+        <code>{paths[id] || "Укажите путь в основных настройках"}</code>
+        <div className="inline">
+          {file && <button className={id==="checkpoints"?"primary":""} aria-label={label+" · "+file} disabled={disabled || !paths[id]} onClick={() => send("integrate",[id,"file"])}>{file}</button>}
+          <button aria-label={label+" · Выбрать папку"} disabled={disabled || !paths[id]} onClick={() => send("integrate",[id,"folder"])}>Выбрать папку</button>
+        </div>
+      </article>)}</div>
+    </section>)}
+  </section>;
+}
+
 function Settings({ studio }) {
   const { snapshot: data, send } = studio;
+  const [setup,setSetup] = useState(null);
+  const showSetup = setup ?? (data.integration?.first || data.integration?.busy || Boolean(data.integration?.result));
   const update = (key, value) => send("setting", [key, value], (current) => ({
     ...current,
     preferences: current.preferences.map((entry) => entry.key === key ? { ...entry, value } : entry),
   }));
   return <>
-    <header className="page-title"><h1>Настройки</h1><button className="primary" onClick={() => send("settings_save")}>Сохранить</button></header>
-    <section className="panel flow">
+    <header className="page-title"><h1>Настройки</h1>{!showSetup && <button className="primary" disabled={data.integration?.busy} onClick={() => send("settings_save")}>Сохранить</button>}</header>
+    <div className="segment setup-tabs" aria-label="Раздел настроек">
+      <button aria-pressed={!showSetup} onClick={() => setSetup(false)}>Основные</button>
+      <button aria-pressed={showSetup} onClick={() => setSetup(true)}>Стартовая интеграция</button>
+    </div>
+    {showSetup && data.integration ? <SetupPanel data={data} field={studio.field} setup={data.integration} send={send} archiveBusy={data.archiveBusy} /> : <section className="panel flow">
       <div className="grid-pair">
         {data.preferences.map((entry) => {
           if (entry.kind === "flag") return <Toggle key={entry.key} label={entry.label} checked={entry.value} onChange={(v) => update(entry.key, v)} />;
@@ -583,7 +654,7 @@ function Settings({ studio }) {
         <button onClick={() => send("settings_diagnostics")}>Диагностика</button>
         <button onClick={() => send("settings_update")}>Проверить обновления</button>
       </div>
-    </section>
+    </section>}
   </>;
 }
 
@@ -737,6 +808,9 @@ function App() {
       studio.send("page", "generation");
     }
   }, [data?.promptTransfer]);
+  useEffect(() => {
+    if (data?.openSetup) goTo("settings");
+  }, [data?.openSetup]);
   if (!data) return <div className="loading">Открываю Local AI Studio…</div>;
   return <div className="workspace">
     <aside className="sidebar">

@@ -62,6 +62,8 @@ class Window(QMainWindow, Pages, Projects):
         self.worker = self.prompt_task = self.failed = self.inflight = None
         self.pending = []
         self.active_job = None
+        self.integration_task = None
+        self.open_setup = False
         self.series_task = self.archive_task = self.audit_task = None
         self.project_mode = False
         self.archive_report = []
