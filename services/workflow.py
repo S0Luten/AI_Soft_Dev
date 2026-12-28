@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from app.prompt_profiles import is_jankun, is_pony
+from app.prompt_profiles import is_anima, is_jankun, is_pony
 from app.schema import Generation
 
 
@@ -17,6 +17,12 @@ def choices(nodes: dict, node: str, key: str) -> list[str]:
     if (node, key) == ("VAELoader", "vae_name"):
         return [name for name in names if name.casefold() != "pixel_space"]
     return names
+
+
+def checkpoints(nodes: dict) -> list[str]:
+    regular = choices(nodes, "CheckpointLoaderSimple", "ckpt_name")
+    standalone = choices(nodes, "UNETLoader", "unet_name")
+    return list(dict.fromkeys([*regular, *(name for name in standalone if is_anima(name))]))
 
 
 def workflow(settings: Generation, seed: int, nodes: dict, edit: Edit | None = None) -> dict:
@@ -41,11 +47,28 @@ def workflow(settings: Generation, seed: int, nodes: dict, edit: Edit | None = N
         )
         image = add("ImageUpscaleWithModel", upscale_model=upscale, image=image)
     else:
-        model = add(
-            "CheckpointLoaderSimple",
-            ckpt_name=require("CheckpointLoaderSimple", "ckpt_name", settings.checkpoint),
-        )
-        clip, vae = [model[0], 1], [model[0], 2]
+        anima = is_anima(settings.checkpoint)
+        if anima:
+            encoder = "qwen_3_06b_base.safetensors"
+            vae_name = settings.vae or "qwen_image_vae.safetensors"
+            for node, key, name, folder in (
+                ("UNETLoader", "unet_name", settings.checkpoint, "diffusion_models"),
+                ("CLIPLoader", "clip_name", encoder, "text_encoders"),
+                ("VAELoader", "vae_name", vae_name, "vae"),
+            ):
+                if name not in choices(nodes, node, key):
+                    raise ValueError(
+                        f"Anima: положите {name} в models/{folder} и обновите список движков."
+                    )
+            model = add("UNETLoader", unet_name=settings.checkpoint, weight_dtype="default")
+            clip = add("CLIPLoader", clip_name=encoder, type="stable_diffusion")
+            vae = add("VAELoader", vae_name=vae_name)
+        else:
+            model = add(
+                "CheckpointLoaderSimple",
+                ckpt_name=require("CheckpointLoaderSimple", "ckpt_name", settings.checkpoint),
+            )
+            clip, vae = [model[0], 1], [model[0], 2]
         for lora in settings.loras:
             if lora.enabled:
                 model = add(
@@ -61,7 +84,7 @@ def workflow(settings: Generation, seed: int, nodes: dict, edit: Edit | None = N
             clip = add("CLIPSetLastLayer", clip=clip, stop_at_clip_layer=-2)
         if is_jankun(settings.checkpoint):
             model = add("ModelSamplingDiscrete", model=model, sampling="v_prediction", zsnr=True)
-        if settings.vae:
+        if settings.vae and not anima:
             vae = add("VAELoader", vae_name=require("VAELoader", "vae_name", settings.vae))
         positive = add("CLIPTextEncode", clip=clip, text=settings.positive)
         negative = add("CLIPTextEncode", clip=clip, text=settings.negative)

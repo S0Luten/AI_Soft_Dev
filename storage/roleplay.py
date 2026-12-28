@@ -16,6 +16,27 @@ class RoleplayStore:
             elif version != 1:
                 raise ValueError("Эта база чатов требует более новой версии Studio.")
 
+            db.execute("""CREATE TABLE IF NOT EXISTS recaps (
+                slot INTEGER PRIMARY KEY REFERENCES chats(slot), cursor INTEGER NOT NULL,
+                summary TEXT NOT NULL)""")
+
+    def recap(self, slot):
+        with self.connection() as db:
+            return db.execute(
+                "SELECT cursor,summary FROM recaps WHERE slot=?", (slot,)
+            ).fetchone() or (0, "")
+
+    def pending(self, slot, cursor):
+        with self.connection() as db:
+            return db.execute(
+                "SELECT id,role,content FROM messages WHERE slot=? AND id>? ORDER BY id LIMIT 12",
+                (slot, cursor),
+            ).fetchall()
+
+    def save_recap(self, slot, cursor, summary):
+        with self.connection() as db:
+            db.execute("INSERT OR REPLACE INTO recaps VALUES(?,?,?)", (slot, cursor, summary))
+
     def initialize(self, db: sqlite3.Connection) -> None:
         legacy = db.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='messages'"
@@ -60,6 +81,19 @@ class RoleplayStore:
         with self.connection() as db:
             return db.execute("INSERT INTO chats DEFAULT VALUES").lastrowid
 
+    def delete_chat(self, slot: int) -> int:
+        """Remove one conversation atomically and return the next usable slot."""
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM recaps WHERE slot=?", (slot,))
+            db.execute("DELETE FROM messages WHERE slot=?", (slot,))
+            if not db.execute("DELETE FROM chats WHERE slot=?", (slot,)).rowcount:
+                raise ValueError("Этот чат уже удалён.")
+            row = db.execute(
+                "SELECT slot FROM chats ORDER BY slot < ?, abs(slot-?) LIMIT 1", (slot, slot)
+            ).fetchone()
+            return row[0] if row else db.execute("INSERT INTO chats DEFAULT VALUES").lastrowid
+
     def context(self, slot: int) -> str:
         with self.connection() as db:
             row = db.execute("SELECT context FROM chats WHERE slot=?", (slot,)).fetchone()
@@ -80,6 +114,12 @@ class RoleplayStore:
     def count(self, slot: int) -> int:
         with self.connection() as db:
             return db.execute("SELECT count(*) FROM messages WHERE slot=?", (slot,)).fetchone()[0]
+
+    def append_message(self, slot: int, role: str, content: str) -> None:
+        with self.connection() as db:
+            db.execute(
+                "INSERT INTO messages(slot, role, content) VALUES (?, ?, ?)", (slot, role, content)
+            )
 
     def append_turn(self, slot: int, message: str, reply: str) -> None:
         with self.connection() as db:

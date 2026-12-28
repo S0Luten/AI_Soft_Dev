@@ -6,12 +6,12 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from app.config import Settings
-from app.prompt_profiles import is_animagine, is_hd, is_jankun, is_pony, is_sdxl_base
+from app.prompt_profiles import is_anima, is_animagine, is_hd, is_jankun, is_pony, is_sdxl_base
 from app.schema import Lora
 
 FAMILIES = {
     "anima": r"anima(?:base\d+)?",
-    "illustrious": r"(?:illustrious(?:[ _.-]*xl)?|ilxl|illu)",
+    "illustrious": r"(?:illustrious(?:[ _.-]*xl)?|ilxl|illu|il)",
     "pony": r"pdxl|pony(?:[ _.-]*v6(?:[ _.-]*xl)?)?",
     "animagine": r"animagine(?:[ _.-]*xl)?",
     "noobai": r"noob[ _.-]*ai(?:[ _.-]*xl)?",
@@ -82,6 +82,7 @@ def checkpoint_family(name: str) -> str:
     for matches, family in (
         (is_pony, "pony"),
         (is_animagine, "animagine"),
+        (is_anima, "anima"),
         (is_jankun, "noobai"),
         (is_hd, "sd15"),
         (is_sdxl_base, "sdxl"),

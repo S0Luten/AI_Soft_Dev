@@ -68,7 +68,16 @@ PATH_SETTINGS = (
     "comfy_lora_dir",
 )
 
-COMFY_MODEL_DIRS = ("checkpoints", "loras", "vae", "controlnet", "embeddings", "upscale_models")
+COMFY_MODEL_DIRS = (
+    "checkpoints",
+    "diffusion_models",
+    "text_encoders",
+    "loras",
+    "vae",
+    "controlnet",
+    "embeddings",
+    "upscale_models",
+)
 
 
 def workspace_defaults(root: Path) -> Settings:

@@ -51,6 +51,12 @@ def prompt_profile(checkpoint: str, tags: bool = False) -> PromptProfile:
             "source_anime or source_cartoon. Leave score and rating tags to the app.",
             20,
         )
+    if is_anima(checkpoint):
+        return PromptProfile(
+            "Anima",
+            "Describe the foreground, action and background in English. Use anime tags for visible details.",
+            20 if tags else None,
+        )
     if is_animagine(checkpoint):
         return PromptProfile(
             "Animagine XL",
@@ -86,6 +92,11 @@ def prompt_profile(checkpoint: str, tags: bool = False) -> PromptProfile:
 def is_pony(checkpoint: str) -> bool:
     name = checkpoint.replace("\\", "/").rsplit("/", 1)[-1].casefold()
     return re.sub(r"[^a-z0-9]", "", name).startswith("ponydiffusionv6xl")
+
+
+def is_anima(checkpoint: str) -> bool:
+    name = checkpoint.replace(chr(92), "/").rsplit("/", 1)[-1].casefold()
+    return bool(re.search(r"(?:^|[^a-z])anima(?:$|[^a-z0-9]|(?:base)?(?:2|29)b)", name))
 
 
 def is_animagine(checkpoint: str) -> bool:
@@ -131,6 +142,17 @@ def generation_preset(checkpoint: str) -> dict[str, int | float | str]:
             "scheduler": "normal",
             "vae": "",
         }
+    if is_anima(checkpoint):
+        turbo = "turbo" in checkpoint.casefold()
+        return dict(
+            width=832,
+            height=1216,
+            steps=12 if turbo else 30,
+            cfg=2.0 if turbo else 4.0,
+            sampler="euler" if turbo else "er_sde",
+            scheduler="simple",
+            vae="",
+        )
     if is_pony(checkpoint) or is_animagine(checkpoint) or is_sdxl_base(checkpoint):
         return {
             "width": 832,

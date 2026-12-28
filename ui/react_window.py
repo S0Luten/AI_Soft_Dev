@@ -1,12 +1,15 @@
 import asyncio
 import base64
+import hashlib
 import io
 import json
 from functools import partial
 from pathlib import Path
 
+import httpx
 from PIL import Image
 from PySide6.QtCore import QObject, Qt, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import (
     QWebEnginePage,
@@ -19,19 +22,26 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFileDialog,
+    QInputDialog,
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
     QStackedWidget,
 )
 
+from app.config import atomic_write
 from app.paths import resource
 from app.prompt_profiles import generation_preset, prompt_profile
 from app.schema import Lora
 from app.version import VERSION
-from services.chat_json import export_history, import_history
+from clients.downloads import CATALOG, pull
+from clients.llamacpp import inventory
+from services.character_cards import read_character_card
+from services.chat_json import Cast, export_history, import_history
 from services.references import MAX_SELECTION
+from services.resources import sample
 from services.workflow import choices
+from ui.dialog import show_dialog
 from ui.generation import RESOLUTIONS
 from ui.integration import Integration
 from ui.mask import draw_mask
@@ -67,11 +77,139 @@ def thumbnail(path):
         return ""
 
 
+class StudioView(QWebEngineView):
+    def dragEnterEvent(self, event):
+        urls = event.mimeData().urls()
+        if urls and all(url.isLocalFile() for url in urls):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+        elif not urls:
+            super().dragEnterEvent(event)
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        if event.mimeData().hasUrls():
+            self.dragEnterEvent(event)
+        else:
+            super().dragMoveEvent(event)
+
+    def dropEvent(self, event):
+        paths = [Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()]
+        if paths:
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            self.bridge.window.spawn(self.bridge.drop_files(paths))
+        elif not event.mimeData().hasUrls():
+            super().dropEvent(event)
+
+
 class StudioBridge(QObject):
     thumbnailReady = Signal(str, str)
 
+    def import_card(self, path, slot):
+        card = read_character_card(Path(path))
+        if any(c.name.casefold() == card.name.casefold() for c in self.window.project.characters):
+            raise ValueError("Персонаж с таким именем уже есть. Выберите его в списке.")
+        self.window.save_character(card.model_dump())
+        if slot is not None:
+            self.chat(slot, "character", card.name)
+
+    async def drop_files(self, paths):
+        ext = {p.suffix.lower() for p in paths}
+        if not all(p.is_file() for p in paths):
+            raise ValueError("Перетащите файлы. Для папок используйте стартовую интеграцию.")
+        options = {}
+        if len(paths) == 1:
+            if ext <= {".png", ".jpg", ".jpeg", ".webp"}:
+                options["Открыть в редакторе"] = "editor"
+                options["Получить промпт из изображения"] = "prompt"
+            if ext <= {".png", ".json"}:
+                options["Импортировать карточку персонажа"] = "card"
+            if ext == {".gguf"}:
+                options["Установить GGUF в Ollama"] = "library"
+        if ext <= {".safetensors", ".ckpt", ".pt", ".pth", ".bin"}:
+            options = {
+                "Основная модель · checkpoint": "checkpoints",
+                "LoRA": "loras",
+                "VAE": "vae",
+                "Diffusion model": "diffusion_models",
+                "Текстовый энкодер": "text_encoders",
+                "ControlNet": "controlnet",
+                "Апскейлер": "upscale_models",
+                "Embedding": "embeddings",
+            }
+        if not options:
+            raise ValueError(
+                "Перетащите одно изображение, карточку PNG/JSON, GGUF или веса одного типа."
+            )
+        dialog = QInputDialog(self.window)
+        dialog.setWindowTitle("Импорт файлов")
+        dialog.setLabelText(f"Файлов — {len(paths)}. Выберите действие")
+        dialog.setComboBoxItems(list(options))
+        dialog.setCancelButtonText("Отмена")
+        dialog.setOkButtonText("Продолжить")
+        try:
+            if not await show_dialog(dialog):
+                return
+            action = options[dialog.textValue()]
+        finally:
+            dialog.deleteLater()
+        w = self.window
+        if action == "card":
+            self.import_card(paths[0], self.active_chat if self.page == "roleplay" else None)
+            if self.page != "roleplay":
+                self.page = "project"
+        elif action == "editor":
+            with Image.open(paths[0]) as image:
+                image.verify()
+            w.source = paths[0]
+            w.mask = None
+            w.editor_mask.clear()
+            w.editor_source.setText(str(paths[0]))
+            self.page = "editor"
+        elif action == "prompt":
+            w.request_image_prompt(paths[0])
+        else:
+            if self.integration.busy:
+                raise ValueError("Дождитесь окончания копирования.")
+            self.integration.choose(action, "file", paths)
+            self.page = "settings"
+            self.setup_revision += 1
+
+    def cover_path(self, name):
+        folder = self.window.project_path(self.window.project_mode) / (
+            "model-previews" if name.startswith("checkpoint:") else "lora-previews"
+        )
+        return folder / (hashlib.sha256(name.encode()).hexdigest() + ".jpg")
+
+    def valid_cover(self, name):
+        if name.startswith("checkpoint:"):
+            return name[11:] in combo_names(self.window.form.fields["checkpoint"])
+        return any(rule.name == name for rule in self.window.lora_rules)
+
+    def assign_cover(self, name):
+        if not self.window.result or not self.valid_cover(name):
+            raise ValueError("Выберите изображение и доступную LoRA.")
+        image = thumbnail(self.window.result)
+        if not image:
+            raise ValueError("Не удалось прочитать результат.")
+        path = self.cover_path(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(path, base64.b64decode(image.split(",", 1)[1]))
+        self.cover_versions[name] = self.cover_versions.get(name, 0) + 1
+
     @Slot(str)
     def requestThumbnail(self, identifier):
+        if identifier.startswith("cover:"):
+            if identifier.count(":") < 3:
+                return
+            _, mode, _, name = identifier.split(":", 3)
+            if str(int(self.window.project_mode)) == mode and self.valid_cover(name):
+                self.window.spawn(
+                    self.load_thumbnail(identifier, self.cover_path(name), self.window.library)
+                )
+            return
         gallery = self.window.gallery
         for index in range(gallery.count()):
             row = gallery.item(index).data(Qt.ItemDataRole.UserRole)
@@ -81,7 +219,9 @@ class StudioBridge(QObject):
 
     async def load_thumbnail(self, identifier, path, library):
         async with self.thumbnail_limit:
-            if library is self.window.library and self.page == "gallery":
+            if library is self.window.library and (
+                self.page == "gallery" or identifier.startswith("cover:")
+            ):
                 data = await asyncio.to_thread(thumbnail, path)
                 if library is self.window.library:
                     self.thumbnailReady.emit(identifier, data)
@@ -89,6 +229,11 @@ class StudioBridge(QObject):
     def __init__(self, window, stack: QStackedWidget):
         super().__init__(stack)
         self.window, self.stack = window, stack
+        self.hardware = {}
+        self.download_task = None
+        self.download = {}
+        self.setup_revision = 0
+        self.cover_versions = {}
         self.thumbnail_limit = asyncio.Semaphore(2)
         self._preview_path = None
         self._preview_data = ""
@@ -142,6 +287,44 @@ class StudioBridge(QObject):
             "browse_loras": window.preferences.browse_lora_dir,
         }
 
+    async def monitor(self):
+        while not self.window.closing.is_set():
+            self.hardware = await asyncio.to_thread(sample)
+            await asyncio.sleep(4)
+
+    def open_gguf(self):
+        path = self.window.workspace / "models" / "gguf"
+        path.mkdir(parents=True, exist_ok=True)
+        self.window.open_path(path)
+
+    async def download_model(self, name):
+        window = self.window
+        self.download = {"name": name, "status": "Подключение…"}
+
+        def progress(status, done, total):
+            self.download.update(status=status, done=done, total=total)
+
+        try:
+            process = window.processes.owned.get("ollama")
+            if (
+                not process
+                or process.poll() is not None
+                or window.processes.ollama_location
+                != (window.settings.ollama, window.settings.ollama_models)
+            ):
+                raise ValueError(
+                    "Запустите локальную Ollama через кнопку «Запустить движки» в Studio."
+                )
+            async with window.http(window.settings.ollama) as http:
+                await pull(http, name, progress)
+            progress("Установлено", 0, 0)
+            await window.discover()
+        except asyncio.CancelledError:
+            progress("Отменено", 0, 0)
+            raise
+        except (ValueError, httpx.HTTPError, OSError) as exc:
+            progress(str(exc)[:240], 0, 0)
+
     def native(self, index: int) -> None:
         self.window.tabs.setCurrentIndex(index)
         self.stack.setCurrentIndex(0)
@@ -172,11 +355,23 @@ class StudioBridge(QObject):
                 "slot": chat.slot,
                 "context": chat.context.toPlainText(),
                 "character": window.layout_settings.value(chat.character_key, "", type=str),
+                "cast": chat.cast().model_dump()
+                if self.page == "roleplay" and chat.slot == self.active_chat
+                else None,
                 "draft": chat.message.toPlainText(),
                 "busy": not chat.send.isEnabled(),
                 "status": chat.status.text(),
                 "partial": chat.partial,
                 "title": window.layout_settings.value(chat.character_key + "_title", "", type=str),
+                "recap": chat.store.recap(chat.slot)[1]
+                if self.page == "roleplay" and chat.slot == self.active_chat
+                else "",
+                "chatCpu": window.layout_settings.value(
+                    chat.character_key + "_cpu", window.settings.cpu, type=bool
+                ),
+                "autoMemory": window.layout_settings.value(
+                    chat.character_key + "_auto", True, type=bool
+                ),
                 "memory": window.layout_settings.value(
                     chat.character_key + "_memory", "", type=str
                 ),
@@ -197,6 +392,20 @@ class StudioBridge(QObject):
         return json.dumps(
             {
                 "version": VERSION,
+                "page": self.page,
+                "setupRevision": self.setup_revision,
+                "comfyReady": bool(window.nodes),
+                "coverVersions": self.cover_versions if self.page == "models" else {},
+                "completed": window.completed_frames[window.project_mode],
+                "layout": window.layout_settings.value("desktop_layout", "{}", type=str),
+                "stars": window.layout_settings.value(
+                    f"favorites_{window.project_mode}", "[]", type=str
+                ),
+                "hardware": self.hardware,
+                "catalog": CATALOG if self.page == "models" else {},
+                "directModels": list(inventory(window.workspace)) if self.page == "models" else [],
+                "download": self.download,
+                "downloading": bool(self.download_task and not self.download_task.done()),
                 "theme": window.settings.theme,
                 "fields": fields,
                 "checkpointProfile": prompt_profile(fields["checkpoint"]).name,
@@ -233,6 +442,7 @@ class StudioBridge(QObject):
                 "loraCatalog": [
                     {
                         "name": rule.name,
+                        "coverVersion": self.cover_versions.get(rule.name, 0),
                         "family": rule.family,
                         "source": rule.source,
                         "trigger": rule.trigger,
@@ -274,6 +484,9 @@ class StudioBridge(QObject):
                 "queuePaused": window.queue_paused,
                 "inspection": window.generation_inspection() if self.page == "generation" else None,
                 "characters": [card.model_dump() for card in window.project.characters],
+                "otherCards": [card.name for card in window.other_space_cards()]
+                if self.page == "project"
+                else [],
                 "series": window.project.series,
                 "seriesBusy": bool(window.series_task and not window.series_task.done()),
                 "archiveBusy": bool(window.archive_task and not window.archive_task.done()),
@@ -381,6 +594,15 @@ class StudioBridge(QObject):
         try:
             if action in self.actions:
                 self.actions[action]()
+            elif action == "gguf_folder":
+                self.open_gguf()
+            elif action == "download_model":
+                name = json.loads(raw)
+                if name in CATALOG and (not self.download_task or self.download_task.done()):
+                    self.download_task = self.window.spawn(self.download_model(name))
+            elif action == "cancel_download":
+                if self.download_task and not self.download_task.done():
+                    self.download_task.cancel()
             elif action == "integrate":
                 self.integration.choose(*json.loads(raw))
             elif action == "stop_integration":
@@ -391,6 +613,8 @@ class StudioBridge(QObject):
                 self.chat(*json.loads(raw))
             elif action == "chat_create":
                 self.active_chat = self.window.roleplay.create_chat().slot
+            elif action == "cover":
+                self.assign_cover(json.loads(raw))
             elif action == "lora":
                 self.lora(*json.loads(raw))
             elif action == "auto_lora":
@@ -402,6 +626,15 @@ class StudioBridge(QObject):
                 ):
                     raise ValueError("Выберите установленную модель ControlNet.")
                 self.window.submit_edit("controlnet", control)
+            elif action == "copy_character":
+                self.window.copy_character_to_current_space(json.loads(raw))
+            elif action == "import_character":
+                slot = json.loads(raw)
+                path, _ = QFileDialog.getOpenFileName(
+                    self.window, "Карточка персонажа", "", "Карточка (*.png *.json)"
+                )
+                if path:
+                    self.import_card(path, slot)
             elif action == "save_character":
                 self.window.save_character(*json.loads(raw))
             elif action == "save_series":
@@ -425,6 +658,26 @@ class StudioBridge(QObject):
                 self.window.select_reference(*json.loads(raw))
             elif action == "web_source":
                 self.window.open_reference(json.loads(raw))
+            elif action == "setup_page":
+                self.page = "settings"
+                self.setup_revision += 1
+                self.window.open_setup = False
+            elif action == "download_link":
+                url = {
+                    "comfy": "https://docs.comfy.org/installation/comfyui_portable_windows",
+                    "sdxl": "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/blob/main/sd_xl_base_1.0.safetensors",
+                    "ollama": "https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip",
+                }[json.loads(raw)]
+                if not QDesktopServices.openUrl(QUrl(url)):
+                    raise ValueError("Не удалось открыть браузер.")
+            elif action == "layout":
+                if len(raw) < 4096 and isinstance(json.loads(raw), dict):
+                    self.window.layout_settings.setValue("desktop_layout", raw)
+            elif action == "stars":
+                if len(raw) < 200000 and isinstance(json.loads(raw), list):
+                    self.window.layout_settings.setValue(
+                        f"favorites_{self.window.project_mode}", raw
+                    )
             elif action == "page":
                 self.page = json.loads(raw)
                 if self.page == "settings":
@@ -529,6 +782,9 @@ class StudioBridge(QObject):
                 title=prefs.value(chat.character_key + "_title", "", type=str),
                 memory=prefs.value(chat.character_key + "_memory", "", type=str),
                 character=prefs.value(chat.character_key, "", type=str),
+                character_card=chat.active_card(),
+                cast=chat.cast(),
+                auto_memory=prefs.value(chat.character_key + "_auto", True, type=bool),
                 model=chat.model.currentData() or "",
             )
             job = self.write_chat(path, chat.store, chat.slot, metadata)
@@ -549,9 +805,14 @@ class StudioBridge(QObject):
         prefs = window.layout_settings
         prefs.setValue(chat.character_key + "_title", data.title)
         prefs.setValue(chat.character_key + "_memory", data.memory)
+        chat.save_cast(data.cast)
+        prefs.setValue(chat.character_key + "_auto", data.auto_memory)
         prefs.setValue(chat.model_key, data.model)
         chat.list_models(page.models)
-        if any(c.name == data.character for c in window.project.characters):
+        if data.character_card:
+            prefs.setValue(chat.character_key, data.character_card.name)
+            prefs.setValue(chat.character_key + "_card", data.character_card.model_dump_json())
+        elif any(c.name == data.character for c in window.project.characters):
             prefs.setValue(chat.character_key, data.character)
         page.setCurrentWidget(chat)
         self.active_chat = slot
@@ -559,12 +820,19 @@ class StudioBridge(QObject):
             f"Открыт новый чат · загружено сообщений — {len(data.messages)}", 8000
         )
 
+    async def delete_chat(self, chat):
+        slot = await self.window.roleplay.delete_chat(chat)
+        if slot is not None:
+            self.active_chat = slot
+
     def chat(self, slot: int, action: str, value: str = "") -> None:
         chat = next((chat for chat in self.window.roleplay.chats if chat.slot == slot), None)
         if chat is None:
             raise ValueError("Выберите чат.")
         if action == "open":
             self.active_chat = slot
+        elif action == "delete" and slot == self.active_chat and value == self.window.project_mode:
+            self.window.spawn(self.delete_chat(chat))
         elif action in {"import_json", "export_json"}:
             self.choose_chat_file(chat, action)
         elif action == "older":
@@ -597,7 +865,11 @@ class StudioBridge(QObject):
             branch = self.window.roleplay.add_chat(new_slot)
             self.active_chat = new_slot
             prefs = self.window.layout_settings
-            for suffix in ("", "_memory"):
+            prefs.setValue(
+                branch.character_key + "_auto",
+                prefs.value(chat.character_key + "_auto", True, type=bool),
+            )
+            for suffix in ("", "_memory", "_card", "_cast"):
                 prefs.setValue(
                     branch.character_key + suffix, prefs.value(chat.character_key + suffix, "")
                 )
@@ -619,22 +891,34 @@ class StudioBridge(QObject):
             cards = [c for c in self.window.project.characters if c.name in value]
             if len(cards) < 2:
                 raise ValueError("Выберите хотя бы двух персонажей.")
-            context = "Отыгрывай участников по ситуации, подписывай реплики именами. Не отвечай за пользователя.\n"
-            context += "\n".join(f"{c.name}: {c.persona} {c.visual}" for c in cards)
-            if len(context) > 1800:
-                raise ValueError("Для группы сократите карточки до 1700 символов в сумме.")
-            chat.context.setPlainText(context)
-            chat.save_context()
+            cast = Cast(members=cards)
+            chat.save_cast(cast)
             self.window.layout_settings.remove(chat.character_key)
-        elif action == "character":
+        elif action in {"speaker", "private", "leaveGroup"} and chat.send.isEnabled():
+            cast = chat.cast()
+            if action == "leaveGroup":
+                cast = Cast()
+            elif action == "speaker" and value in ["", *(c.name for c in cast.members)]:
+                cast.speaker = value
+            elif action == "private" and cast.current():
+                cast.notes[cast.speaker] = str(value)[:600]
+            chat.save_cast(cast)
+        elif action == "character" and chat.send.isEnabled():
             if value:
                 self.window.use_character(chat, value)
             else:
                 self.window.layout_settings.remove(chat.character_key)
+            chat.save_cast(Cast())
         elif action == "series":
             self.window.series_from_chat(chat)
-        elif action == "extract":
-            chat.extract_prompt()
+        elif action == "chatCpu" and chat.send.isEnabled():
+            self.window.layout_settings.setValue(chat.character_key + "_cpu", bool(value))
+        elif action == "autoMemory" and chat.send.isEnabled():
+            self.window.layout_settings.setValue(chat.character_key + "_auto", bool(value))
+        elif action == "forget" and chat.send.isEnabled():
+            chat.store.save_recap(slot, 0, "")
+        elif action in {"extract", "illustrate"} and chat.send.isEnabled():
+            chat.extract_prompt(illustrate=action == "illustrate")
         elif action == "model":
             index = chat.model.findData(value)
             if index >= 0:
@@ -671,7 +955,8 @@ def attach_react(window) -> bool:
     stack = QStackedWidget(window)
     window.setCentralWidget(stack)
     stack.addWidget(native)
-    view = QWebEngineView(stack)
+    view = StudioView(stack)
+    view.setAcceptDrops(True)
     stack.addWidget(view)
     # Keep an explicit reference to the interceptor for the life of this profile.
     profile = QWebEngineProfile(window)
@@ -683,7 +968,9 @@ def attach_react(window) -> bool:
     )
     view.setPage(page)
     channel = QWebChannel(page)
-    channel.registerObject("studio", StudioBridge(window, stack))
+    view.bridge = StudioBridge(window, stack)
+    window.monitor_hardware = view.bridge.monitor
+    channel.registerObject("studio", view.bridge)
     page.setWebChannel(channel)
     back = QPushButton("Главная Studio", native)
     native.layout().insertWidget(0, back, alignment=Qt.AlignmentFlag.AlignLeft)

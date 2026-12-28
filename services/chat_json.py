@@ -5,12 +5,36 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError
 
 from app.config import atomic_write
+from storage.projects import Character
 from storage.roleplay import RoleplayStore
 
 
 class Message(BaseModel):
     role: Literal["user", "assistant"]
     content: str
+
+
+class Cast(BaseModel):
+    members: list[Character] = Field(default_factory=list, max_length=100)
+    speaker: str = Field("", max_length=80)
+    notes: dict[str, str] = Field(default_factory=dict, max_length=100)
+
+    def current(self):
+        return next((c for c in self.members if c.name == self.speaker), None)
+
+    def instructions(self):
+        names = ", ".join(c.name for c in self.members)
+        if self.current():
+            return (
+                f"Group: {names}. Respond only as {self.speaker}. Do not write other participants' lines. "
+                f"Private notes for {self.speaker}: {self.notes.get(self.speaker, '')[:600]}"
+            )
+        return (
+            "Sign each speaker's lines. Cast:\n"
+            + "\n".join(f"{c.name}: {c.persona[:250]} {c.visual[:100]}" for c in self.members)[
+                :1800
+            ]
+        )
 
 
 class ChatFile(BaseModel):
@@ -21,7 +45,10 @@ class ChatFile(BaseModel):
     memory: str = Field("", max_length=4000)
     model: str = Field("", max_length=512)
     character: str = Field("", max_length=80)
+    cast: Cast = Field(default_factory=Cast)
+    auto_memory: bool = True
     messages: list[Message]
+    character_card: Character | None = None
 
 
 def load_chat(path: Path, adult: bool) -> ChatFile:

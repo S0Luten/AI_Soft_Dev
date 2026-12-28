@@ -129,6 +129,20 @@ class Projects:
     def persist_queue(self) -> None:
         save_queue(self.queue_file, self.pending, self.active_job, self.failed)
 
+    def other_space_cards(self) -> list[Character]:
+        return Project.model_validate(
+            read_json(self.project_path(not self.project_mode) / "project.json", {})
+        ).characters
+
+    def copy_character_to_current_space(self, name: str) -> None:
+        card = next((card for card in self.other_space_cards() if card.name == name), None)
+        if card is None:
+            raise ValueError("Карточка отсутствует в другом пространстве.")
+        if any(other.name.casefold() == name.casefold() for other in self.project.characters):
+            raise ValueError("Карточка с этим именем уже есть в текущем пространстве.")
+        self.save_character(card.model_dump())
+        self.statusBar().showMessage(f"Карточка «{name}» скопирована.", 6000)
+
     def save_character(self, raw: dict, original: str = "") -> None:
         card = Character.model_validate(raw)
         if not card.name.strip():
@@ -147,10 +161,13 @@ class Projects:
         card = next((item for item in self.project.characters if item.name == name), None)
         if card is None:
             raise ValueError("Сохраните карточку персонажа.")
-        context = f"Твоя роль — {card.name}. {card.persona}\nВнешность: {card.visual}".strip()
-        chat.context.setPlainText(context[:1800])
-        chat.save_context()
         self.layout_settings.setValue(chat.character_key, card.name)
+        self.layout_settings.setValue(chat.character_key + "_card", card.model_dump_json())
+        if card.greeting and not chat.store.count(chat.slot):
+            chat.store.append_message(
+                chat.slot, "assistant", card.greeting.replace("{{char}}", card.name)
+            )
+            chat.render(chat.store.history(chat.slot, chat.history_limit))
 
     def save_series(self, text: str) -> None:
         scenes = [line.strip() for line in text.splitlines() if line.strip()]

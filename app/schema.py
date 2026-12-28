@@ -58,7 +58,7 @@ class Lora(BaseModel):
     strength_clip: float = Field(1, ge=-10, le=10)
     description: str = ""
     tags: str = ""
-    trigger: str = Field("",max_length=240)
+    trigger: str = Field("", max_length=240)
 
 
 class Generation(BaseModel):

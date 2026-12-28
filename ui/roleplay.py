@@ -1,11 +1,15 @@
 import asyncio
 import sqlite3
+from contextlib import nullcontext
 
+import httpx
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QTabWidget,
@@ -13,8 +17,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from clients.ollama import Ollama
+from clients.llamacpp import inventory, session
+from clients.ollama import RU_ROLEPLAY_MODEL
+from services.chat_json import Cast
+from services.chat_memory import update_recap
+from storage.projects import Character
 from storage.roleplay import PAGE_SIZE, RoleplayStore
+from ui.dialog import show_dialog
 from ui.model_picker import fill_model_picker
 
 
@@ -28,6 +37,8 @@ class RoleplayPage(QTabWidget):
         add = QPushButton("Новый чат", self)
         add.clicked.connect(self.create_chat)
         self.setCornerWidget(add)
+        self.setTabsClosable(True)
+        self.tabCloseRequested.connect(self.request_delete)
         self.load_chats()
 
     def load_chats(self) -> None:
@@ -49,6 +60,54 @@ class RoleplayPage(QTabWidget):
         chat = self.add_chat(self.store.create())
         self.setCurrentWidget(chat)
         return chat
+
+    def request_delete(self, index):
+        if chat := self.widget(index):
+            self.window.spawn(self.delete_chat(chat))
+
+    async def delete_chat(self, chat):
+        window = self.window
+
+        def available():
+            return (
+                chat in self.chats
+                and chat.send.isEnabled()
+                and not (window.archive_task and not window.archive_task.done())
+            )
+
+        if not available():
+            raise ValueError("Дождитесь окончания ответа или работы с архивом.")
+        prefs = window.layout_settings
+        title = (
+            prefs.value(chat.character_key + "_title", "", type=str).strip() or f"Чат {chat.slot}"
+        )
+        confirm = QMessageBox(window)
+        confirm.setWindowTitle("Удаление чата")
+        confirm.setIcon(QMessageBox.Icon.Warning)
+        confirm.setTextFormat(Qt.TextFormat.PlainText)
+        confirm.setText(f"Удалить «{title}»?")
+        confirm.setInformativeText(
+            "Переписка, контекст и память этого чата будут удалены без возможности отмены. Карточки в проекте и другие чаты сохранятся."
+        )
+        remove = confirm.addButton("Удалить чат", QMessageBox.ButtonRole.DestructiveRole)
+        cancel = confirm.addButton("Отмена", QMessageBox.ButtonRole.RejectRole)
+        confirm.setDefaultButton(cancel)
+        confirm.setEscapeButton(cancel)
+        await show_dialog(confirm)
+        approved = confirm.clickedButton() is remove
+        confirm.deleteLater()
+        if not approved or not available():
+            return None
+        slot = self.store.delete_chat(chat.slot)
+        for suffix in ("", "_title", "_memory", "_card", "_cast", "_auto", "_cpu"):
+            prefs.remove(chat.character_key + suffix)
+        prefs.remove(chat.model_key)
+        self.removeTab(self.indexOf(chat))
+        self.chats.remove(chat)
+        chat.deleteLater()
+        target = next((item for item in self.chats if item.slot == slot), None)
+        self.setCurrentWidget(target or self.add_chat(slot))
+        return slot
 
     def change_store(self, store: RoleplayStore) -> None:
         if self.store.path != store.path:
@@ -111,7 +170,13 @@ class RoleplayChat(QWidget):
 
     def list_models(self, models: list[str]) -> None:
         selected = self.window.layout_settings.value(self.model_key, "", type=str)
-        fill_model_picker(self.model, models, selected, "Авто · Nous Hermes, если установлена")
+        self.preferred = (
+            RU_ROLEPLAY_MODEL if self.window.project_mode and RU_ROLEPLAY_MODEL in models else ""
+        )
+        label = (
+            "Авто · Hydra RP RU 12B" if self.preferred else "Авто · Nous Hermes, если установлена"
+        )
+        fill_model_picker(self.model, [*models, *inventory(self.window.workspace)], selected, label)
 
     def load(self, store: RoleplayStore) -> None:
         self.store = store
@@ -140,6 +205,32 @@ class RoleplayChat(QWidget):
         else:
             self.window.statusBar().showMessage(f"Контекст чата {self.slot} сохранён", 3500)
 
+    def cast(self):
+        raw = self.window.layout_settings.value(self.character_key + "_cast", "{}", type=str)
+        try:
+            return Cast.model_validate_json(raw)
+        except ValueError:
+            return Cast()
+
+    def save_cast(self, cast):
+        self.window.layout_settings.setValue(self.character_key + "_cast", cast.model_dump_json())
+
+    def active_card(self) -> Character | None:
+        prefs = self.window.layout_settings
+        name = prefs.value(self.character_key, "", type=str)
+        if not name:
+            return None
+        card = next((item for item in self.window.project.characters if item.name == name), None)
+        if card:
+            return card
+        snapshot = prefs.value(self.character_key + "_card", "", type=str)
+        if snapshot:
+            try:
+                return Character.model_validate_json(snapshot)
+            except ValueError:
+                pass
+        return None
+
     def read_context(self) -> str:
         context = self.context.toPlainText().strip()
         if len(context) > 1800:
@@ -165,7 +256,7 @@ class RoleplayChat(QWidget):
                 message,
                 context,
                 self.window.adult_art,
-                self.model.currentData() or "",
+                self.model.currentData() or self.preferred,
                 self.window.explicit_art,
             )
         )
@@ -176,10 +267,20 @@ class RoleplayChat(QWidget):
         store = self.store
         window = self.window
         settings = window.settings
+        cpu = window.layout_settings.value(self.character_key + "_cpu", settings.cpu, type=bool)
         fallback = window.prompt_model()
         references = window.active_references()
         try:
             store.save_context(self.slot, context)
+            cast = self.cast()
+            if cast.members:
+                context += "\n" + cast.instructions()
+            if card := cast.current() or self.active_card():
+                context = (
+                    f"Your character is {card.name}.\nPersona: {card.persona}\n"
+                    f"Appearance: {card.visual}\nDialogue examples: {card.examples[:1200]}\n"
+                    f"Current scene notes: {context}"
+                )
             history = store.history(self.slot, 128)
             memory = window.layout_settings.value(self.character_key + "_memory", "", type=str)
             recent = " ".join([entry["content"] for entry in history[-3:]] + [message]).casefold()
@@ -194,27 +295,45 @@ class RoleplayChat(QWidget):
                     facts.append(fact)
             if facts:
                 context += "\n" + "\n".join(facts)[:1000]
-            async with self.inference, window.http(settings.ollama) as http:
-                client = Ollama(http)
-                model = await client.roleplay_model(fallback, selected)
-                tokens = await client.context_window(model, settings.roleplay_context)
+            async with (
+                self.inference,
+                window.gpu_lock if not cpu else nullcontext(),
+                session(window.workspace, settings, selected, fallback, cpu) as (
+                    client,
+                    model,
+                    tokens,
+                ),
+            ):
+                warning = ""
+                summary = ""
+                if window.layout_settings.value(self.character_key + "_auto", True, type=bool):
+                    self.status.setText("Проверяю память диалога…")
+                    try:
+                        summary = await update_recap(store, self.slot, client, model, tokens, cpu)
+                    except (ValueError, httpx.HTTPError, sqlite3.Error, RuntimeError):
+                        summary = store.recap(self.slot)[1]
+                        warning = " · память не обновилась"
+
                 self.status.setText(f"{model} · отвечает…")
                 reply = await client.roleplay(
                     model,
                     [*history, {"role": "user", "content": message}],
                     context,
-                    cpu=settings.cpu,
+                    summary=summary,
+                    cpu=cpu,
                     adult_art=adult_art,
                     context_tokens=tokens,
                     references=references,
                     on_text=lambda text: setattr(self, "partial", text),
                     explicit=explicit,
                 )
+            if cast.current() and not reply.startswith(cast.speaker + ":"):
+                reply = cast.speaker + ": " + reply
             store.append_turn(self.slot, message, reply)
             if store is self.store:
                 self.message.clear()
                 self.render(store.history(self.slot, PAGE_SIZE))
-                self.status.setText(self.status.text() + f" · {model} · {tokens} токенов")
+                self.status.setText(self.status.text() + f" · {model} · {tokens} токенов" + warning)
         except Exception:
             self.status.setText("Ответ не получен. Черновик можно отправить повторно.")
             raise
@@ -223,14 +342,15 @@ class RoleplayChat(QWidget):
             self.send.setEnabled(True)
             self.message.setReadOnly(False)
 
-    def extract_prompt(self) -> None:
+    def extract_prompt(self, *, illustrate=False) -> None:
         try:
-            name = self.window.layout_settings.value(self.character_key, "", type=str)
-            card = next(
-                (item for item in self.window.project.characters if item.name == name), None
-            )
+            cast = self.cast()
+            card = cast.current() or self.active_card()
+            context = self.read_context()
+            if cast.members and not card:
+                context += "\n" + "\n".join(f"{c.name}: {c.visual}" for c in cast.members)[:1000]
             self.window.compose_from_chat(
-                self.read_context(), self.store.history(self.slot, 32), card
+                context, self.store.history(self.slot, 32), card, illustrate=illustrate
             )
         except ValueError as error:
             self.window.error(error)

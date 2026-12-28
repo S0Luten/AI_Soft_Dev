@@ -152,6 +152,7 @@ def stage_model_config(settings: Settings) -> Path:
             "base_path": str(directory.resolve()),
             "is_default": True,
             **{folder: folder for folder in COMFY_MODEL_DIRS},
+            "diffusion_models": "diffusion_models\ncheckpoints",
         }
     }
     atomic_write(config, yaml.safe_dump(content, allow_unicode=True).encode("utf-8"))

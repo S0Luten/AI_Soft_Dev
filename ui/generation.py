@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 from app.prompt_defaults import NEGATIVE
 from app.prompt_profiles import PONY_CHECKPOINT, generation_preset, prompt_profile
 from app.schema import Generation, Lora
-from services.workflow import choices
+from services.workflow import checkpoints, choices
 
 RESOLUTIONS = ("832 × 1216", "1024 × 1024", "1216 × 832", "768 × 1344", "1344 × 768", "512 × 512")
 
@@ -232,7 +232,8 @@ class GenerationForm(QTabWidget):
             field = self.fields[key]
             old = field.currentText()
             field.clear()
-            field.addItems(([""] if key == "vae" else []) + choices(nodes, node, arg))
+            available = checkpoints(nodes) if key == "checkpoint" else choices(nodes, node, arg)
+            field.addItems(([""] if key == "vae" else []) + available)
             preferred = (old if old and field.findText(old) >= 0 else "") or {
                 "checkpoint": checkpoint if field.findText(checkpoint) >= 0 else PONY_CHECKPOINT,
                 "sampler": "dpmpp_2m",

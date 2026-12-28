@@ -56,6 +56,7 @@ class Window(QMainWindow, Pages, Projects):
         super().__init__()
         self.settings, self.config = settings, config
         self.workspace = workspace
+        self.gpu_lock = asyncio.Lock()
         self.library = Library(settings.database)
         self.processes = Processes()
         self.tasks: set[asyncio.Task] = set()
@@ -73,6 +74,7 @@ class Window(QMainWindow, Pages, Projects):
         self.result_recipe: tuple[Generation, tuple | None] | None = None
         self.prompt_origin: tuple[str, str] | None = None
         self.prompt_transfer = 0
+        self.completed_frames = {False: [], True: []}
         self.auto_lora = False
         self.lora_rules: list[Rule] = []
         self.excluded_loras: set[str] = set()
@@ -287,6 +289,8 @@ class Window(QMainWindow, Pages, Projects):
         return "prompt_model_18plus" if self.project_mode else "prompt_model"
 
     async def discover(self) -> None:
+        self.roleplay.list_models(self.roleplay.models)
+
         async def comfy():
             async with self.http(self.settings.comfy) as http:
                 client = Comfy(http)
@@ -340,12 +344,16 @@ class Window(QMainWindow, Pages, Projects):
         if not self.prompt_task or self.prompt_task.done():
             self.prompt_task = self.spawn(self.compose())
 
-    def compose_from_chat(self, context: str, history: list[dict[str, str]], card=None) -> None:
+    def compose_from_chat(
+        self, context: str, history: list[dict[str, str]], card=None, *, illustrate=False
+    ) -> None:
         if self.prompt_task and not self.prompt_task.done():
             raise ValueError("Дождитесь завершения текущего запроса промпта.")
         if not history:
             raise ValueError("Сначала начните диалог.")
-        self.prompt_task = self.spawn(self.compose(context, history, card))
+        if card:
+            context = f"Character: {card.name}. Appearance: {card.visual}\n{context}"
+        self.prompt_task = self.spawn(self.compose(context, history, card, illustrate=illustrate))
 
     def apply_prompt(
         self, checkpoint: str, positive: str, negative: str, *, raw=None, source=None
@@ -496,7 +504,12 @@ class Window(QMainWindow, Pages, Projects):
         self.statusBar().showMessage(self.update_adult_mode_tooltip(), 3500)
 
     async def compose(
-        self, context: str = "", transcript: list[dict[str, str]] | None = None, card=None
+        self,
+        context: str = "",
+        transcript: list[dict[str, str]] | None = None,
+        card=None,
+        *,
+        illustrate=False,
     ) -> None:
         description = (
             self.form.fields["description"].toPlainText().strip() if transcript is None else context
@@ -557,6 +570,8 @@ class Window(QMainWindow, Pages, Projects):
                 self.statusBar().showMessage(warning)
             if transcript is not None:
                 self.show_transferred_prompt()
+                if illustrate and not warning:
+                    self.enqueue()
             elif self.form.automatic.isChecked():
                 self.enqueue()
         finally:
@@ -693,6 +708,9 @@ class Window(QMainWindow, Pages, Projects):
     def display_generated(
         self, path: Path, seed: int, settings: Generation, edit: tuple | None
     ) -> None:
+        log = self.completed_frames[self.project_mode]
+        log.insert(0, [time.strftime("%H:%M:%S"), path.name, str(seed)])
+        del log[30:]
         self.result_recipe = settings, edit
         self.regenerate.setEnabled(True)
         self.refine.setEnabled(not edit or edit[0] != "upscale")
@@ -716,7 +734,10 @@ class Window(QMainWindow, Pages, Projects):
             self.set_generation_state("PREPARING")
             self.timing_timer.start()
             try:
-                async with self.http(self.settings.comfy) as http:
+                async with self.gpu_lock, self.http(self.settings.comfy) as http:
+                    if self.cancelled.is_set():
+                        self.set_generation_state("CANCELLED")
+                        continue
                     comfy = Comfy(http)
                     edit = None
                     if edit_input:

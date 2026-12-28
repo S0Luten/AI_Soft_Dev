@@ -1,3 +1,4 @@
+from app.prompt_profiles import is_anima
 from app.schema import Generation
 from services.workflow import Edit, choices, workflow
 
@@ -12,7 +13,12 @@ def inspect_generation(
             errors.append(f"Модель увеличения недоступна: {edit.model}")
     else:
         for node, key, label, name in (
-            ("CheckpointLoaderSimple", "ckpt_name", "Checkpoint", settings.checkpoint),
+            (
+                "CheckpointLoaderSimple",
+                "ckpt_name",
+                "Checkpoint",
+                "" if is_anima(settings.checkpoint) else settings.checkpoint,
+            ),
             ("VAELoader", "vae_name", "VAE", settings.vae),
             ("KSampler", "sampler_name", "Sampler", settings.sampler),
             ("KSampler", "scheduler", "Scheduler", settings.scheduler),

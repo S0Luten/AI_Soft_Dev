@@ -28,7 +28,7 @@ from clients.comfyui import Comfy
 from clients.ollama import Ollama
 from services.images import transform, vision_image
 from services.processes import diagnostics
-from services.workflow import choices
+from services.workflow import checkpoints, choices
 from ui.dialog import show_dialog
 from ui.discussion import DiscussionDialog
 from ui.lora import LoraEditor
@@ -117,7 +117,9 @@ class Pages:
             ("UpscaleModelLoader", "model_name"),
             ("ControlNetLoader", "control_net_name"),
         ):
-            for name in choices(self.nodes, node, arg):
+            for name in (
+                checkpoints(self.nodes) if arg == "ckpt_name" else choices(self.nodes, node, arg)
+            ):
                 preferences = custom.get(f"{arg}:{name}", {})
                 alias = preferences.get("alias", "")
                 favorite = preferences.get("favorite", False)

@@ -24,6 +24,8 @@ async def run(window: Window, smoke: bool) -> None:
             await asyncio.sleep(0.25)
         window.close()
     else:
+        if hasattr(window, "monitor_hardware"):
+            window.spawn(window.monitor_hardware())
         if window.settings.first_run:
             from ui.wizard import setup
 

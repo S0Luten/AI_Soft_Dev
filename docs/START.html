@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Первый запуск · Local AI Studio</title>
+<style>
+body{font:16px/1.6 "Segoe UI",sans-serif;max-width:760px;margin:4vh auto;padding:24px;color:#292235;background:#f6f4fb}
+section{padding:18px 26px;background:white;border-radius:20px;margin:16px 0;border:1px solid #e6e1ef}
+a,b{color:#623bad}code{overflow-wrap:anywhere;background:#f3eef9;padding:2px 6px}h2{font-size:20px;margin:0}h1{line-height:1.2}
+</style>
+<body><b>LOCAL AI STUDIO &nbsp; / &nbsp; WINDOWS x64</b>
+<h1>От установки до первого кадра</h1>
+<p>Запустите Studio через меню «Пуск». Откройте <b>Настройки → Стартовая интеграция</b>. На диске с программой оставьте свободное место для архивов, распаковки и копий моделей. Для загрузок понадобится интернет.</p>
+<section><h2>1. Подключите ComfyUI</h2>
+<p>Скачайте <a href="https://docs.comfy.org/installation/comfyui_portable_windows">ComfyUI Portable для Windows</a> под свою видеокарту. Распакуйте архив. В блоке ComfyUI Portable нажмите «Выбрать папку» и укажите каталог, в котором рядом лежат <code>ComfyUI</code> и <code>python_embeded</code>.</p>
+<p>Studio скопирует движок в <code>engines/ComfyUI</code>. Папку моделей исходного движка подключите отдельно.</p></section>
+<section><h2>2. Добавьте модель изображения</h2>
+<p>На странице <a href="https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/blob/main/sd_xl_base_1.0.safetensors">SDXL Base 1.0</a> выберите Download. Нужен один файл <code>sd_xl_base_1.0.safetensors</code>. В Studio нажмите «Основная модель → Файлы» и выберите его. Папка назначения — <code>models/checkpoints</code>.</p>
+<p>Нажмите «Запустить движки», дождитесь запуска ComfyUI и обновите список. В «Настройки → Основные» нажмите «Сохранить».</p></section>
+<section><h2>3. Проверьте генерацию</h2>
+<p>В разделе «Генерация» выберите SDXL и размер 1024 × 1024. Вставьте в <b>Positive prompt</b> текст <code>a blue ceramic vase on a wooden table, soft sunlight</code> и нажмите «Сгенерировать». Для этого примера не нужны Ollama и LoRA.</p></section>
+<section><h2>4. Добавьте русский чат и перевод по желанию</h2>
+<p>Распакуйте <a href="https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip">Ollama для Windows x64</a>. В стартовой интеграции выберите <code>ollama.exe</code> рядом с папкой <code>lib</code>. Запустите движки. В разделе «Модели» скачайте Qwen 2.5 7B для промптов, Qwen3 4B или 8B для чата. Для описания картинок добавьте Qwen 2.5 VL 3B.</p></section>
+<p>Если список пуст, проверьте пути и нажмите «Проверить движки». При ошибке памяти уменьшите разрешение и используйте один кадр. <a href="https://github.com/S0Luten/AI_Soft_Dev/blob/main/docs/INSTALL.ru.md">Полное руководство</a> · <a href="https://github.com/S0Luten/AI_Soft_Dev/releases">Обновления</a></p></body></html>

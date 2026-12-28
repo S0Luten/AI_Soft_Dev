@@ -15,6 +15,8 @@ class Character(BaseModel):
     persona: str = Field(default="", max_length=1500)
     visual: str = Field(default="", max_length=500)
     lora: str = Field(default="", max_length=240)
+    greeting: str = Field(default="", max_length=2000)
+    examples: str = Field(default="", max_length=3000)
 
 
 class Project(BaseModel):

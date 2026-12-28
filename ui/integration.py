@@ -11,6 +11,8 @@ from services.integration import ENGINES, WEIGHTS, Stopped, copy_resources, dest
 
 KINDS = (
     "checkpoints",
+    "diffusion_models",
+    "text_encoders",
     "loras",
     "comfy",
     "ollama",
@@ -59,7 +61,7 @@ class Integration:
     def report(self, name, done, total, count):
         self.progress = dict(name=name, done=done, total=total, count=count)
 
-    def choose(self, kind, mode):
+    def choose(self, kind, mode, dropped=None):
         if self.busy or kind not in KINDS or mode not in {"folder", "file", "open"}:
             return
         window = self.window
@@ -78,7 +80,9 @@ class Integration:
                 raise ValueError("Путь изменён. Сохраните основные настройки перед копированием.")
             if window.archive_task and not window.archive_task.done():
                 raise ValueError("Дождитесь завершения работы с архивом.")
-            if mode == "folder":
+            if dropped:
+                names = dropped
+            elif mode == "folder":
                 folder = QFileDialog.getExistingDirectory(window, "Выберите исходную папку")
                 names = [folder] if folder else []
             elif kind in COMFY_MODEL_DIRS:

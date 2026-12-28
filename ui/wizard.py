@@ -20,8 +20,9 @@ async def setup(window) -> None:
         "На вкладке «Стартовая интеграция» выберите распакованные папки "
         '<a href="https://docs.comfy.org/installation/comfyui_portable_windows">ComfyUI Portable</a>'
         ' и <a href="https://github.com/ollama/ollama/releases/latest">Ollama</a>. '
-        "Добавьте checkpoint и модель Ollama. Запустите движки. "
-        "Для проверки откройте «Генерация», введите промпт и нажмите «Сгенерировать»."
+        "<br><br>Для первой картинки достаточно ComfyUI и основной модели SDXL. "
+        "В настройках есть ссылки и пошаговая инструкция. Для чата и перевода "
+        "добавьте Ollama, а затем скачайте Qwen в разделе «Модели»."
     )
     label.setWordWrap(True)
     label.setOpenExternalLinks(True)
