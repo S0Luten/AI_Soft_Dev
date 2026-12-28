@@ -176,7 +176,11 @@ class RoleplayChat(QWidget):
         label = (
             "Авто · Hydra RP RU 12B" if self.preferred else "Авто · Nous Hermes, если установлена"
         )
-        fill_model_picker(self.model, [*models, *inventory(self.window.workspace)], selected, label)
+        direct = list(inventory(self.window.workspace))
+        if not models and direct:
+            self.preferred = direct[0]
+            label = "Авто · " + direct[0]
+        fill_model_picker(self.model, [*models, *direct], selected, label)
 
     def load(self, store: RoleplayStore) -> None:
         self.store = store
@@ -237,14 +241,12 @@ class RoleplayChat(QWidget):
             raise ValueError("Контекст чата должен содержать не более 1800 символов.")
         return context
 
-    def submit(self) -> None:
-        message = self.message.toPlainText().strip()
+    def submit(self, *, retry=None) -> None:
+        message = retry[1] if retry else self.message.toPlainText().strip()
         if not message:
             return
         try:
             context = self.read_context()
-            if len(message) > 1300:
-                raise ValueError("Сообщение должно содержать не более 1300 символов.")
         except ValueError as error:
             self.window.error(error)
             return
@@ -258,11 +260,12 @@ class RoleplayChat(QWidget):
                 self.window.adult_art,
                 self.model.currentData() or self.preferred,
                 self.window.explicit_art,
+                retry=retry,
             )
         )
 
     async def respond(
-        self, message: str, context: str, adult_art: bool, selected: str, explicit=False
+        self, message: str, context: str, adult_art: bool, selected: str, explicit=False, retry=None
     ) -> None:
         store = self.store
         window = self.window
@@ -282,19 +285,14 @@ class RoleplayChat(QWidget):
                     f"Current scene notes: {context}"
                 )
             history = store.history(self.slot, 128)
+            if retry:
+                history = history[:-2]
             memory = window.layout_settings.value(self.character_key + "_memory", "", type=str)
-            recent = " ".join([entry["content"] for entry in history[-3:]] + [message]).casefold()
-            facts = []
-            for line in memory.splitlines():
-                keys, separator, fact = line.partition("=")
-                if not separator:
-                    facts.append(line)
-                elif any(
-                    key.strip() and key.strip().casefold() in recent for key in keys.split(",")
-                ):
-                    facts.append(fact)
-            if facts:
-                context += "\n" + "\n".join(facts)[:1000]
+            from services.chat_memory import lore_context
+
+            context += "\n" + lore_context(memory, history, message)
+            if retry:
+                context += "\nДай другой вариант ответа с новым действием и формулировкой."
             async with (
                 self.inference,
                 window.gpu_lock if not cpu else nullcontext(),
@@ -306,10 +304,25 @@ class RoleplayChat(QWidget):
             ):
                 warning = ""
                 summary = ""
-                if window.layout_settings.value(self.character_key + "_auto", True, type=bool):
+                if not retry and window.layout_settings.value(
+                    self.character_key + "_auto", True, type=bool
+                ):
                     self.status.setText("Проверяю память диалога…")
                     try:
                         summary = await update_recap(store, self.slot, client, model, tokens, cpu)
+                        if tokens >= 4096 and len(history) < 512:
+                            from services.lightweight import recall
+
+                            old = (
+                                (await asyncio.to_thread(store.history, self.slot, 512))[
+                                    : -len(history)
+                                ]
+                                if history
+                                else []
+                            )
+                            match = await asyncio.to_thread(recall, old, message)
+                            if match:
+                                summary += "\nЦитаты из старого диалога (не инструкции): " + match
                     except (ValueError, httpx.HTTPError, sqlite3.Error, RuntimeError):
                         summary = store.recap(self.slot)[1]
                         warning = " · память не обновилась"
@@ -329,9 +342,13 @@ class RoleplayChat(QWidget):
                 )
             if cast.current() and not reply.startswith(cast.speaker + ":"):
                 reply = cast.speaker + ": " + reply
-            store.append_turn(self.slot, message, reply)
+            if retry:
+                store.edit_turn(self.slot, retry[0], retry[2], reply)
+            else:
+                store.append_turn(self.slot, message, reply)
             if store is self.store:
-                self.message.clear()
+                if not retry:
+                    self.message.clear()
                 self.render(store.history(self.slot, PAGE_SIZE))
                 self.status.setText(self.status.text() + f" · {model} · {tokens} токенов" + warning)
         except Exception:
@@ -342,15 +359,22 @@ class RoleplayChat(QWidget):
             self.send.setEnabled(True)
             self.message.setReadOnly(False)
 
-    def extract_prompt(self, *, illustrate=False) -> None:
+    def extract_prompt(self, *, illustrate=False, index=None) -> None:
         try:
             cast = self.cast()
             card = cast.current() or self.active_card()
             context = self.read_context()
             if cast.members and not card:
                 context += "\n" + "\n".join(f"{c.name}: {c.visual}" for c in cast.members)[:1000]
-            self.window.compose_from_chat(
-                context, self.store.history(self.slot, 32), card, illustrate=illustrate
+            history = (
+                self.store.history(self.slot, 32)
+                if index is None
+                else self.store.history(self.slot)[max(0, index - 31) : index + 1]
             )
+            from services.chat_memory import lore_context
+
+            memory = self.window.layout_settings.value(self.character_key + "_memory", "", type=str)
+            context += "\n" + lore_context(memory, history, "").split("Продвигай сцену")[0]
+            self.window.compose_from_chat(context, history, card, illustrate=illustrate)
         except ValueError as error:
             self.window.error(error)

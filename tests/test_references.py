@@ -85,7 +85,13 @@ def test_reference_mode_starts_disabled_and_clears_sources_on_disable(qtbot, tmp
     qtbot.addWidget(window)
     with pytest.raises(ValueError):
         window.start_reference_search("ар-нуво", "ru")
+    window.settings.offline = True
+    window.set_character_lookup(True)
+    assert not window.web_auto
     window.set_web_enabled(True)
+    assert window.web_enabled and not window.web_auto
+    window.set_character_lookup(True)
+    assert window.web_auto
     window.web_results = [
         Reference(i, str(i), "Text", f"https://ru.wikipedia.org/?curid={i}") for i in range(1, 4)
     ]
@@ -94,3 +100,4 @@ def test_reference_mode_starts_disabled_and_clears_sources_on_disable(qtbot, tmp
     assert [reference.page_id for reference in window.active_references()] == [1, 2]
     window.set_web_enabled(False)
     assert not window.web_results and not window.active_references()
+    assert not window.web_auto and not window.web_enabled

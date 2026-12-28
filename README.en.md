@@ -1,6 +1,8 @@
-# Local AI Studio
+# Sad0Loje SoftDev
 
-Local AI Studio is a native Windows app for SDXL through a local ComfyUI instance. Use English or Russian descriptions with Ollama or edit prompts directly. The app supports chained LoRAs, sequential batches, PNG metadata, SQLite history, img2img, inpainting and model-based upscaling.
+For the offline Windows bundle, keep Setup.exe and every .bin part together. Run Setup.exe, place full image checkpoints in models/checkpoints and standalone Chat/Instruct GGUF files in models/gguf. Use the first-run panel to refresh models or restart the app. ComfyUI with embedded Python and llama.cpp are bundled in Full only. Weights and GPU drivers are not included. See [build instructions](docs/BUILD-FULL.md).
+
+Sad0Loje SoftDev is a native Windows app for SDXL through a local ComfyUI instance. Use English or Russian descriptions with Ollama or edit prompts directly. The app supports chained LoRAs, sequential batches, PNG metadata, SQLite history, img2img, inpainting and model-based upscaling.
 
 ## Run
 

@@ -79,7 +79,7 @@ async def test_adult_art_option_changes_system_instruction(adult_art):
         else:
             assert "general audience" in instruction
             assert "→ pussy" not in instruction
-        assert "When neither specifies a visual style, use anime illustration" in instruction
+        assert "Never invent a style" in instruction
         assert json.loads(body["messages"][1]["content"])["description"] == "figure study"
         content = '{"positive_prompt":"figure study","negative_prompt":"","style":"academic"}'
         return httpx.Response(200, json={"message": {"content": content}})
@@ -251,7 +251,8 @@ async def test_generation_pipeline_with_mocked_comfyui(tmp_path, nodes):
             asyncio.Event(),
         )
     assert submitted == [4, 5]
-    assert states == ["QUEUED", "GENERATING_IMAGE", "DOWNLOADING"] * 2
+    assert states[3].startswith("Почти однотонный кадр")
+    assert states == ["QUEUED", "GENERATING_IMAGE", "DOWNLOADING", states[3]] * 2
     assert len(library.search()) == 2
     for path, seed in found:
         assert path.parent == tmp_path / "results"

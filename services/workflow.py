@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from app.prompt_profiles import is_anima, is_jankun, is_pony
+from app.prompt_profiles import is_anima, is_noob_vpred, is_pony
 from app.schema import Generation
 
 
@@ -82,7 +82,7 @@ def workflow(settings: Generation, seed: int, nodes: dict, edit: Edit | None = N
                 clip = [model[0], 1]
         if is_pony(settings.checkpoint) and "CLIPSetLastLayer" in nodes:
             clip = add("CLIPSetLastLayer", clip=clip, stop_at_clip_layer=-2)
-        if is_jankun(settings.checkpoint):
+        if is_noob_vpred(settings.checkpoint):
             model = add("ModelSamplingDiscrete", model=model, sampling="v_prediction", zsnr=True)
         if settings.vae and not anima:
             vae = add("VAELoader", vae_name=require("VAELoader", "vae_name", settings.vae))
@@ -118,11 +118,50 @@ def workflow(settings: Generation, seed: int, nodes: dict, edit: Edit | None = N
                 end_percent=1.0,
             )
             negative = [positive[0], 1]
-        if edit and edit.mode != "controlnet":
+        if edit and edit.mode == "ipadapter":
+            from services.lora_matching import checkpoint_family
+
+            if checkpoint_family(settings.checkpoint) not in {
+                "sdxl",
+                "pony",
+                "animagine",
+                "noobai",
+                "illustrious",
+            }:
+                raise ValueError("IP-Adapter Face требует распознанную SDXL модель.")
+            adapter = require(
+                "IPAdapterModelLoader",
+                "ipadapter_file",
+                "ip-adapter-plus-face_sdxl_vit-h.safetensors",
+            )
+            vision = require(
+                "CLIPVisionLoader", "clip_name", "CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors"
+            )
+            model = add(
+                "IPAdapterAdvanced",
+                model=model,
+                image=add("LoadImage", image=edit.image),
+                ipadapter=add("IPAdapterModelLoader", ipadapter_file=adapter),
+                clip_vision=add("CLIPVisionLoader", clip_name=vision),
+                weight=0.65,
+                weight_type="linear",
+                combine_embeds="concat",
+                start_at=0.0,
+                end_at=0.8,
+                embeds_scaling="V only",
+            )
+        if edit and edit.mode not in ("controlnet", "ipadapter"):
             image = add("LoadImage", image=edit.image)
             if edit.mode == "inpaint":
                 latent = add(
                     "VAEEncodeForInpaint", pixels=image, vae=vae, mask=[image[0], 1], grow_mask_by=6
+                )
+            elif edit.mode == "detail":
+                original = image
+                latent = add(
+                    "SetLatentNoiseMask",
+                    samples=add("VAEEncode", pixels=image, vae=vae),
+                    mask=[image[0], 1],
                 )
             elif edit.mode == "img2img":
                 latent = add("VAEEncode", pixels=image, vae=vae)
@@ -148,7 +187,7 @@ def workflow(settings: Generation, seed: int, nodes: dict, edit: Edit | None = N
             cfg=settings.cfg,
             sampler_name=require("KSampler", "sampler_name", settings.sampler),
             scheduler=require("KSampler", "scheduler", settings.scheduler),
-            denoise=settings.denoise,
+            denoise=1.0 if edit and edit.mode == "ipadapter" else settings.denoise,
         )
         if settings.hires > 1:
             if edit and edit.mode == "inpaint":
@@ -175,5 +214,15 @@ def workflow(settings: Generation, seed: int, nodes: dict, edit: Edit | None = N
                 denoise=0.35,
             )
         image = add("VAEDecode", samples=samples, vae=vae)
+        if edit and edit.mode == "detail":
+            image = add(
+                "ImageCompositeMasked",
+                destination=original,
+                source=image,
+                mask=[original[0], 1],
+                x=0,
+                y=0,
+                resize_source=False,
+            )
     add("SaveImage", images=image, filename_prefix="LocalAIStudio")
     return graph

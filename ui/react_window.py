@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 
 from app.config import atomic_write
 from app.paths import resource
+from app.prompt_defaults import PRESETS, apply_defaults, without_style
 from app.prompt_profiles import generation_preset, prompt_profile
 from app.schema import Lora
 from app.version import VERSION
@@ -38,6 +39,7 @@ from clients.downloads import CATALOG, pull
 from clients.llamacpp import inventory
 from services.character_cards import read_character_card
 from services.chat_json import Cast, export_history, import_history
+from services.lightweight import compatibility
 from services.references import MAX_SELECTION
 from services.resources import sample
 from services.workflow import choices
@@ -243,6 +245,7 @@ class StudioBridge(QObject):
         self.actions = {
             "compose": window.compose_prompt,
             "generate": window.enqueue,
+            "generate_clean": window.generate_without_loras,
             "variants": lambda: window.enqueue(
                 window.prepare_generation().model_copy(
                     update={"seed": -1, "batch_size": 1, "batch_count": 4}
@@ -251,6 +254,8 @@ class StudioBridge(QObject):
             "regenerate": window.regenerate_result,
             "same_seed_variant": window.variant_with_same_seed,
             "refine": window.refine_result,
+            "upscale_result": self.upscale_result,
+            "release_vram": lambda: window.spawn(self.release_vram()),
             "cancel": lambda: window.spawn(window.cancel()),
             "discover": lambda: window.spawn(window.discover()),
             "start": lambda: window.spawn(window.start_engines()),
@@ -347,6 +352,20 @@ class StudioBridge(QObject):
                 fields[key] = field.text()
             else:
                 fields[key] = field.value()
+        import time
+
+        info = {}
+        root = window.settings.comfy_models
+        if root and self.page == "generation":
+            key = (root, fields["checkpoint"], int(time.monotonic() // 6))
+            if getattr(self, "embedding_key", None) != key:
+                self.embedding_info = {
+                    p.stem: compatibility(p, fields["checkpoint"])
+                    for p in (root / "embeddings").glob("*.safetensors")
+                    if p.stem not in ("ZSA_IL_POS_V2", "ZSA_IL_NEG_V2") and "," not in p.stem
+                }
+                self.embedding_key = key
+            info = self.embedding_info
         catalog = choices(window.nodes, "LoraLoader", "lora_name")
         if catalog != [rule.name for rule in window.lora_rules]:
             window.refresh_lora_rules()
@@ -395,6 +414,7 @@ class StudioBridge(QObject):
                 "page": self.page,
                 "setupRevision": self.setup_revision,
                 "comfyReady": bool(window.nodes),
+                "startingEngines": getattr(window, "engines_starting", False),
                 "coverVersions": self.cover_versions if self.page == "models" else {},
                 "completed": window.completed_frames[window.project_mode],
                 "layout": window.layout_settings.value("desktop_layout", "{}", type=str),
@@ -410,9 +430,20 @@ class StudioBridge(QObject):
                 "fields": fields,
                 "checkpointProfile": prompt_profile(fields["checkpoint"]).name,
                 "generationPreset": generation_preset(fields["checkpoint"]),
+                "creative": window.layout_settings.value("creative_prompt", False, type=bool),
                 "style": form.style.text(),
                 "promptModel": form.prompt_model.currentData() or "",
                 "effectivePromptModel": window.prompt_model(),
+                "visionMode": window.layout_settings.value("vision_mode", "detailed", type=str),
+                "offline": window.settings.offline,
+                "ggufEngine": bool(
+                    window.workspace
+                    and (window.workspace / "engines/llama.cpp/llama-server.exe").is_file()
+                ),
+                "imageEngine": bool(
+                    window.settings.comfy_dir
+                    and (window.settings.comfy_dir / "ComfyUI/main.py").is_file()
+                ),
                 "visionModel": window.preferences.fields["vision_model"].currentText(),
                 "checkpoints": combo_names(form.fields["checkpoint"]),
                 "textModels": [
@@ -427,6 +458,24 @@ class StudioBridge(QObject):
                 "adult": window.adult_art,
                 "explicit": window.explicit_art,
                 "loras": [lora.model_dump() for lora in form.configured_loras],
+                "zsa": window.zsa,
+                "embeddingPos": bool(
+                    window.settings.comfy_models
+                    and (
+                        window.settings.comfy_models / "embeddings" / "ZSA_IL_POS_V2.safetensors"
+                    ).is_file()
+                ),
+                "embeddings": sorted(info),
+                "embeddingInfo": info,
+                "ipReady": "IPAdapterAdvanced" in window.nodes,
+                "packs": window.layout_settings.value(
+                    f"packs_{window.project_mode}", "[]", type=str
+                )
+                if self.page == "generation"
+                else "[]",
+                "autoProfile": window.layout_settings.value("autoProfile", False, type=bool),
+                "embeddingSelection": window.embedding_selection.get(fields["checkpoint"], {}),
+                "loraScale": window.lora_scale,
                 "autoLora": window.auto_lora,
                 "autoMatches": [
                     {
@@ -439,9 +488,15 @@ class StudioBridge(QObject):
                 "availableLoras": [
                     rule.name for rule in window.lora_rules if rule.compatible(fields["checkpoint"])
                 ],
+                "recentTags": json.loads(
+                    window.layout_settings.value(
+                        f"recent_tags_{window.project_mode}", "[]", type=str
+                    )
+                ),
                 "loraCatalog": [
                     {
                         "name": rule.name,
+                        "label": rule.display_name(),
                         "coverVersion": self.cover_versions.get(rule.name, 0),
                         "family": rule.family,
                         "source": rule.source,
@@ -462,6 +517,7 @@ class StudioBridge(QObject):
                 "promptTransfer": window.prompt_transfer,
                 "web": {
                     "enabled": window.web_enabled,
+                    "auto": window.web_auto,
                     "busy": bool(window.web_task and not window.web_task.done()),
                     "status": window.web_status,
                     "count": len(window.web_selected),
@@ -504,6 +560,7 @@ class StudioBridge(QObject):
                 "timing": window.timing.text(),
                 "details": window.details.text(),
                 "progress": [window.progress.value(), window.progress.maximum()],
+                "live": window.frame_id if window.live_frame else 0,
                 "preview": window.result.name if window.result else "",
                 "canRefine": window.refine.isEnabled(),
                 "canReuseSeed": bool(
@@ -569,6 +626,8 @@ class StudioBridge(QObject):
     def preview(self) -> str:
         if self.window.closing.is_set():
             return ""
+        if self.window.live_frame:
+            return "data:image/jpeg;base64," + base64.b64encode(self.window.live_frame).decode()
         path = self.window.result
         if path is None:
             return ""
@@ -587,6 +646,85 @@ class StudioBridge(QObject):
                 return ""
         return self._preview_data
 
+    async def release_vram(self):
+        window = self.window
+        if window.gpu_lock.locked():
+            window.statusBar().showMessage("Дождитесь завершения текущей задачи.")
+            return
+        async with window.gpu_lock, window.http(window.settings.comfy) as http:
+            try:
+                queue = (await http.get("/queue")).raise_for_status().json()
+                if queue.get("queue_running") or queue.get("queue_pending"):
+                    window.statusBar().showMessage("Очередь ComfyUI занята.")
+                    return
+                (
+                    await http.post("/free", json={"unload_models": True, "free_memory": True})
+                ).raise_for_status()
+                window.statusBar().showMessage("ComfyUI получил запрос на выгрузку моделей.")
+            except httpx.HTTPError as error:
+                window.error(error)
+
+    def upscale_result(self):
+        window = self.window
+        if window.result and not window.live_frame:
+            window.enqueue(edit=("upscale", window.result, None, window.upscale.currentText()))
+
+    async def detail(self, source, mode="both"):
+        import subprocess
+        from uuid import uuid4
+
+        w = self.window
+        if getattr(self, "detecting", False):
+            return
+        self.detecting = True
+        try:
+            root = w.workspace
+            mask = w.project_output / "masks" / (uuid4().hex + ".png")
+            mask.parent.mkdir(exist_ok=True, parents=True)
+            w.statusBar().showMessage("Ищу лица и кисти на CPU…")
+            result = await asyncio.to_thread(
+                subprocess.run,
+                [
+                    str(root / "engines/detail-python/python.exe"),
+                    str(root / "scripts/detail_mask.py"),
+                    str(source),
+                    str(mask),
+                    mode,
+                ],
+                timeout=60,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            if result.returncode == 2:
+                raise ValueError("Лиц и кистей не найдено. Используйте ручную маску.")
+            if result.returncode:
+                raise ValueError("Проверьте установку MediaPipe в data/detail-env.")
+            if w.closing.is_set() or w.source != source or mask.parent.parent != w.project_output:
+                return
+            w.mask = mask
+            w.editor_mask.setText(str(mask))
+            settings = w.prepare_generation()
+            settings = settings.model_copy(
+                update={
+                    "hires": 1,
+                    "batch_size": 1,
+                    "batch_count": 1,
+                    "steps": min(settings.steps, 18),
+                    "denoise": 0.45,
+                }
+            )
+            w.enqueue(settings, ("detail", source, mask, ""))
+            self.page = "generation"
+        except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+            w.error(exc)
+        finally:
+            self.detecting = False
+
+    @Slot(str, result=str)
+    def avatar(self, name):
+        return self.window.layout_settings.value(
+            f"avatar_{self.window.project_mode}_" + name.encode().hex(), "", type=str
+        )
+
     @Slot(str, str, result=str)
     def dispatch(self, action: str, raw: str) -> str:
         if self.window.closing.is_set():
@@ -594,9 +732,53 @@ class StudioBridge(QObject):
         try:
             if action in self.actions:
                 self.actions[action]()
+            elif action == "packs":
+                entries = json.loads(raw)
+                if len(entries) > 50 or not all(
+                    isinstance(e, list)
+                    and len(e) == 2
+                    and all(isinstance(x, str) for x in e)
+                    and 0 < len(e[0]) <= 64
+                    and 0 < len(e[1]) <= 4000
+                    for e in entries
+                ):
+                    raise ValueError("Лимит 50 наборов по 4000 символов.")
+                self.window.layout_settings.setValue(f"packs_{self.window.project_mode}", raw)
+            elif action == "avatar":
+                name, url = json.loads(raw)
+                if (
+                    name
+                    and len(name) <= 80
+                    and (not url or url.startswith("data:image/jpeg;base64,") and len(url) < 90000)
+                ):
+                    self.window.layout_settings.setValue(
+                        f"avatar_{self.window.project_mode}_" + name.encode().hex(), url
+                    )
+            elif action == "pose":
+                from uuid import uuid4
+
+                w = self.window
+                payload = json.loads(raw)
+                if len(payload) > 2000000:
+                    raise ValueError("Слишком большая карта.")
+                source = w.project_output / "poses" / (uuid4().hex + ".png")
+                atomic_write(source, base64.b64decode(payload, validate=True))
+                w.source = source
+                w.mask = None
+                w.editor_mask.clear()
+                w.editor_source.setText(str(source))
+            elif action == "checkpoint_folder":
+                root = self.window.settings.comfy_models or self.window.workspace / "models"
+                folder = root / "checkpoints"
+                folder.mkdir(parents=True, exist_ok=True)
+                self.window.open_path(folder)
             elif action == "gguf_folder":
                 self.open_gguf()
+            elif action == "vision_mode" and json.loads(raw) in ("short", "detailed", "recreate"):
+                self.window.layout_settings.setValue("vision_mode", json.loads(raw))
             elif action == "download_model":
+                if self.window.settings.offline:
+                    raise ValueError("Включён локальный режим.")
                 name = json.loads(raw)
                 if name in CATALOG and (not self.download_task or self.download_task.done()):
                     self.download_task = self.window.spawn(self.download_model(name))
@@ -619,6 +801,10 @@ class StudioBridge(QObject):
                 self.lora(*json.loads(raw))
             elif action == "auto_lora":
                 self.window.set_auto_lora(bool(json.loads(raw)))
+            elif action == "detail" and self.window.source:
+                self.window.spawn(self.detail(self.window.source, json.loads(raw) or "both"))
+            elif action == "ipadapter":
+                self.window.submit_edit("ipadapter")
             elif action == "controlnet":
                 control = json.loads(raw)
                 if control not in choices(
@@ -651,7 +837,9 @@ class StudioBridge(QObject):
                     chat,
                 )
             elif action == "web_toggle":
-                self.window.set_web_enabled(bool(json.loads(raw)))
+                self.window.set_web_enabled(json.loads(raw) is True)
+            elif action == "web_auto":
+                self.window.set_character_lookup(json.loads(raw) is True)
             elif action == "web_search":
                 self.window.start_reference_search(*json.loads(raw))
             elif action == "web_select":
@@ -672,7 +860,23 @@ class StudioBridge(QObject):
                     raise ValueError("Не удалось открыть браузер.")
             elif action == "layout":
                 if len(raw) < 4096 and isinstance(json.loads(raw), dict):
+                    previous = self.window.layout_settings.value("desktop_layout", "{}", type=str)
                     self.window.layout_settings.setValue("desktop_layout", raw)
+                    try:
+                        old_accent = json.loads(previous).get("accent")
+                    except (ValueError, AttributeError):
+                        old_accent = None
+                    if old_accent != json.loads(raw).get("accent"):
+                        from ui.chrome import refresh
+
+                        refresh(self.window)
+            elif action == "recent_tag":
+                tag = json.loads(raw)
+                if isinstance(tag, str) and 0 < len(tag) < 120:
+                    prefs = self.window.layout_settings
+                    key = f"recent_tags_{self.window.project_mode}"
+                    previous = json.loads(prefs.value(key, "[]", type=str))
+                    prefs.setValue(key, json.dumps([tag, *(t for t in previous if t != tag)][:30]))
             elif action == "stars":
                 if len(raw) < 200000 and isinstance(json.loads(raw), list):
                     self.window.layout_settings.setValue(
@@ -715,15 +919,63 @@ class StudioBridge(QObject):
         window, form = self.window, self.window.form
         if key == "checkpoint" and form.fields[key].findText(value) >= 0:
             window.select_checkpoint(value)
+            if window.layout_settings.value("autoProfile", False, type=bool):
+                form.apply_model_preset()
+                form.fields["batch_size"].setValue(1)
+        elif key == "autoProfile":
+            window.layout_settings.setValue("autoProfile", bool(value))
         elif key == "promptModel":
             index = form.prompt_model.findData(value)
             if index >= 0:
                 form.prompt_model.setCurrentIndex(index)
                 window.layout_settings.setValue(window.prompt_model_key, value)
+        elif key == "performance":
+            if value not in ("eco", "balanced", "quality"):
+                raise ValueError("Неизвестный профиль.")
+            form.apply_model_preset()
+            form.fields["batch_size"].setValue(1)
+            if value == "eco":
+                for dimension in ("width", "height"):
+                    field = form.fields[dimension]
+                    field.setValue(max(64, round(field.value() * 0.75 / 8) * 8))
+                form.fields["steps"].setValue(min(20, form.fields["steps"].value()))
+            form.fields["hires"].setValue(1.25 if value == "quality" else 1)
         elif key == "resolution":
             form.set_resolution(value)
         elif key == "preset":
             form.apply_model_preset()
+        elif key == "presetStyle" and value in ("", *PRESETS):
+            old = form.style.text()
+            form.style.setText(value)
+            positive = form.fields["positive"].toPlainText()
+            if positive.strip():
+                cleaned = (
+                    without_style(positive)
+                    if old in PRESETS
+                    or any(t.strip().lower() in PRESETS[3:] for t in positive.split(","))
+                    else positive
+                )
+                if not cleaned.strip():
+                    form.fields["positive"].clear()
+                else:
+                    updated, _ = apply_defaults(
+                        cleaned, "", form.fields["checkpoint"].currentText(), value
+                    )
+                    form.fields["positive"].setPlainText(updated)
+                    if window.prompt_origin and window.prompt_origin[1] == positive.strip():
+                        window.prompt_origin = (window.prompt_origin[0], updated)
+        elif key == "embedding":
+            name, side = value
+            if side in ("positive", "negative", "off") and isinstance(name, str):
+                window.embedding_selection.setdefault(form.fields["checkpoint"].currentText(), {})[
+                    name
+                ] = side
+        elif key == "zsa":
+            window.zsa = bool(value)
+        elif key == "loraScale":
+            window.lora_scale = max(0, min(2, float(value)))
+        elif key == "creative":
+            window.layout_settings.setValue("creative_prompt", bool(value))
         elif key == "style":
             form.style.setText(value)
         elif key == "galleryQuery":
@@ -841,44 +1093,23 @@ class StudioBridge(QObject):
             self.window.layout_settings.setValue(
                 chat.character_key + "_" + action, str(value)[:4000]
             )
-        elif action in {"branch", "regenerate"} and chat.send.isEnabled():
+        elif action in {"edit_turn", "regenerate", "draw_turn"} and chat.send.isEnabled():
             index, replacement = value
             history = chat.store.history(slot)
             if not 0 <= index < len(history):
                 raise ValueError("Реплика не найдена.")
-            if action == "regenerate" and history[index]["role"] == "assistant":
-                index -= 1
-            if index < 0:
-                raise ValueError("Нет исходной реплики.")
-            turn = history[index]
-            draft = replacement.strip() if replacement else turn["content"]
-            if action == "regenerate" and (
-                turn["role"] != "user" or not draft or len(draft) > 1300
+            if action == "edit_turn":
+                chat.store.edit_turn(slot, index, history[index]["content"], replacement)
+                chat.render(chat.store.history(slot, 80))
+            elif action == "draw_turn":
+                chat.extract_prompt(illustrate=True, index=index)
+            elif (
+                index == len(history) - 1
+                and index > 0
+                and history[index]["role"] == "assistant"
+                and history[index - 1]["role"] == "user"
             ):
-                raise ValueError("Проверьте длину реплики.")
-            if action == "branch":
-                turn["content"] = draft
-                index += 1
-            new_slot = chat.store.import_chat(
-                chat.read_context(), [(item["role"], item["content"]) for item in history[:index]]
-            )
-            branch = self.window.roleplay.add_chat(new_slot)
-            self.active_chat = new_slot
-            prefs = self.window.layout_settings
-            prefs.setValue(
-                branch.character_key + "_auto",
-                prefs.value(chat.character_key + "_auto", True, type=bool),
-            )
-            for suffix in ("", "_memory", "_card", "_cast"):
-                prefs.setValue(
-                    branch.character_key + suffix, prefs.value(chat.character_key + suffix, "")
-                )
-            prefs.setValue(branch.model_key, chat.model.currentData() or "")
-            branch.list_models(self.window.roleplay.models)
-            prefs.setValue(branch.character_key + "_title", f"Ветка чата {slot}")
-            if action == "regenerate":
-                branch.message.setPlainText(draft)
-                branch.submit()
+                chat.submit(retry=(index, history[index - 1]["content"], history[index]["content"]))
         elif action == "context":
             chat.context.setPlainText(value)
         elif action == "draft" and chat.send.isEnabled():

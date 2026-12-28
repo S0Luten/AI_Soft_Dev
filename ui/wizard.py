@@ -13,16 +13,13 @@ async def setup(window) -> None:
     )
     status = window.statusBar().currentMessage()
     dialog = QDialog(window)
-    dialog.setWindowTitle("Первый запуск · Local AI Studio")
+    dialog.setWindowTitle("Первый запуск · Sad0Loje SoftDev")
     layout = QVBoxLayout(dialog)
     label = QLabel(
         f"{report}\n\n{status}<br><br>"
-        "На вкладке «Стартовая интеграция» выберите распакованные папки "
-        '<a href="https://docs.comfy.org/installation/comfyui_portable_windows">ComfyUI Portable</a>'
-        ' и <a href="https://github.com/ollama/ollama/releases/latest">Ollama</a>. '
-        "<br><br>Для первой картинки достаточно ComfyUI и основной модели SDXL. "
-        "В настройках есть ссылки и пошаговая инструкция. Для чата и перевода "
-        "добавьте Ollama, а затем скачайте Qwen в разделе «Модели»."
+        "Откройте «Стартовую интеграцию» и подключите свои файлы. "
+        "Для изображений нужны ComfyUI Portable и checkpoint. "
+        "Для чата подключите Ollama и библиотеку моделей или GGUF."
     )
     label.setWordWrap(True)
     label.setOpenExternalLinks(True)

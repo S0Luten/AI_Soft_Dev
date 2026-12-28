@@ -115,6 +115,21 @@ class RoleplayStore:
         with self.connection() as db:
             return db.execute("SELECT count(*) FROM messages WHERE slot=?", (slot,)).fetchone()[0]
 
+    def edit_turn(self, slot, index, expected, content):
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT id,content FROM messages WHERE slot=? ORDER BY id LIMIT 1 OFFSET ?",
+                (slot, index),
+            ).fetchone()
+            if index < 0 or not row or row[1] != expected or not content.strip():
+                raise ValueError("История изменилась. Выберите сообщение ещё раз.")
+            db.execute(
+                "UPDATE messages SET content=? WHERE slot=? AND id=?",
+                (content.strip(), slot, row[0]),
+            )
+            db.execute("DELETE FROM recaps WHERE slot=?", (slot,))
+
     def append_message(self, slot: int, role: str, content: str) -> None:
         with self.connection() as db:
             db.execute(

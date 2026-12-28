@@ -3,6 +3,27 @@ import json
 from pydantic import BaseModel, Field
 
 
+def lore_context(memory, history, message):
+    recent = " ".join([entry["content"] for entry in history[-4:]] + [message]).casefold()
+    facts = []
+    hooks = []
+    for line in memory.splitlines():
+        keys, sep, fact = line.partition("=")
+        if sep and not any(k.strip().casefold() in recent for k in keys.split(",") if k.strip()):
+            continue
+        text = (fact if sep else keys).strip()
+        if text.startswith(">"):
+            hooks.append(text[1:].strip())
+        elif text:
+            facts.append(text)
+    result = "\n".join(facts)[:1000]
+    if hooks:
+        result += "\nСледующий сюжетный ориентир: " + hooks[0][:350]
+    if result:
+        result += "\nПродвигай сцену одним уместным действием или деталью из лорбука. Учитывай новые события и отношения. Оставь решения за собеседником. Не повторяй прошлую реплику."
+    return result
+
+
 class Recap(BaseModel):
     events: str = Field(max_length=420)
     relationships: str = Field(max_length=250)

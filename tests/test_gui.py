@@ -115,7 +115,8 @@ def test_basic_and_advanced_share_generation_state(qtbot, monkeypatch, tmp_path,
     window.enqueue()
     job = window.pending[0][1]
     assert job.positive.startswith("score_9,")
-    assert "adult portrait, anime illustration, correct anatomy" in job.positive
+    assert "adult portrait, correct anatomy" in job.positive
+    assert "anime" not in job.positive
     assert job.positive.endswith("rating_explicit")
     assert "low quality" in job.negative
     assert job.steps == 31

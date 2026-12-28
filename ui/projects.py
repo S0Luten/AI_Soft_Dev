@@ -8,6 +8,7 @@ from app.prompt_defaults import NEGATIVE
 from app.prompt_profiles import PONY_CHECKPOINT
 from app.schema import Generation, Lora
 from clients.comfyui import Comfy
+from clients.llamacpp import prompt_session
 from clients.ollama import Ollama
 from services.images import vision_image
 from services.lora_matching import Match, apply_matches, checkpoint_family, load_rules, match_loras
@@ -80,6 +81,8 @@ class Projects:
         self.editor_mask.setText("Маска не выбрана · белое редактируется")
         self.prompt_origin = self.prompt_trace = self.prompt_receipt = self.preflight = None
         self.prompt_audit = None
+        self.embedding_selection.clear()
+        self.zsa = False
         self.auto_lora = False
         self.excluded_loras.clear()
         self.set_web_enabled(False)
@@ -204,14 +207,13 @@ class Projects:
             loras[card.lora] = match.lora
         self.statusBar().showMessage("Составляю промпты серии…")
         queued = []
-        async with self.http(self.settings.ollama) as http:
-            model = self.prompt_model()
+        async with prompt_session(self, self.prompt_model()) as (client, model):
             style = self.form.style.text()
             explicit = self.explicit_art
             tags = self.form.tags.isChecked()
             for index, scene in enumerate(scenes):
                 source = description_prefix + scene
-                prompt = await Ollama(http).compose(
+                prompt = await client.compose(
                     source,
                     model,
                     style=style,
@@ -235,11 +237,16 @@ class Projects:
                     else []
                 )
                 matches = self.effective_loras(base.checkpoint, manual, automatic)
+                positive, negative = self.with_embeddings(
+                    base.checkpoint,
+                    apply_matches(prompt.positive_prompt, matches),
+                    prompt.negative_prompt,
+                )
                 shot = base.model_copy(
                     update={
                         "description": source,
-                        "positive": apply_matches(prompt.positive_prompt, matches),
-                        "negative": prompt.negative_prompt,
+                        "positive": positive,
+                        "negative": negative,
                         "loras": [match.lora for match in matches],
                         "seed": base_seed if same_seed else (base_seed + index) % (2**64),
                     }
@@ -333,9 +340,9 @@ class Projects:
         if not source.strip():
             raise ValueError("Добавьте описание сцены для сверки.")
         recipe = self.prepare_generation()
-        async with self.http(self.settings.ollama) as http:
-            audit = await Ollama(http).audit_prompt(
-                self.prompt_model(),
+        async with prompt_session(self, self.prompt_model()) as (client, model):
+            audit = await client.audit_prompt(
+                model,
                 source,
                 recipe.positive,
                 recipe.negative,

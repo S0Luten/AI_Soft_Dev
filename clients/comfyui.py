@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 from collections.abc import Callable
 from uuid import uuid4
 
@@ -12,7 +13,13 @@ class GenerationError(RuntimeError):
     pass
 
 
+class OutOfVRAM(GenerationError):
+    pass
+
+
 class Comfy:
+    preview = None
+
     def __init__(self, http: httpx.AsyncClient):
         self.http = http
         self.client_id = str(uuid4())
@@ -59,17 +66,41 @@ class Comfy:
                     if result is not None:
                         return result
                     async with connect(url, proxy=None, open_timeout=2, close_timeout=1) as socket:
+                        check_at = time.monotonic() + 1
+                        last_preview = 0
+                        own = False
                         while True:
-                            result = await self.history(prompt_id)
-                            if result is not None:
-                                return result
+                            if time.monotonic() >= check_at:
+                                result = await self.history(prompt_id)
+                                if result is not None:
+                                    return result
+                                check_at = time.monotonic() + 1
                             try:
                                 raw = await asyncio.wait_for(socket.recv(), 1)
                             except TimeoutError:
                                 continue
+                            if (
+                                isinstance(raw, bytes)
+                                and own
+                                and self.preview
+                                and time.monotonic() - last_preview > 1.5
+                                and len(raw) < 400000
+                                and raw[:4] == bytes([0, 0, 0, 1])
+                                and raw[8:10] == bytes([255, 216])
+                            ):
+                                self.preview(raw[8:])
+                                last_preview = time.monotonic()
                             if isinstance(raw, str):
                                 event = json.loads(raw)
                                 data = event.get("data", {})
+                                if "prompt_id" in data:
+                                    own = data["prompt_id"] == prompt_id
+                                if event["type"] in (
+                                    "execution_success",
+                                    "execution_error",
+                                    "execution_interrupted",
+                                ):
+                                    check_at = 0
                                 if (
                                     data.get("prompt_id") == prompt_id
                                     and event["type"] == "progress"
@@ -86,8 +117,11 @@ class Comfy:
         status = entry.get("status", {})
         if status.get("status_str") == "error":
             for event, details in status.get("messages", []):
-                if event == "execution_error" and "out of memory" in str(details).lower():
-                    raise GenerationError("CUDA: уменьшите разрешение или batch size.")
+                if event == "execution_error" and any(
+                    x in str(details).lower()
+                    for x in ("out of memory", "outofmemoryerror", "allocation on device")
+                ):
+                    raise OutOfVRAM("CUDA: уменьшите разрешение или batch size.")
             raise GenerationError("ComfyUI: ошибка выполнения. Проверьте журнал движка.")
         images = [
             image for output in entry["outputs"].values() for image in output.get("images", [])

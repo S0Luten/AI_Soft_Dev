@@ -1,22 +1,18 @@
 <!doctype html>
 <html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Первый запуск · Local AI Studio</title>
+<title>Первый запуск · Sad0Loje SoftDev</title>
 <style>
 body{font:16px/1.6 "Segoe UI",sans-serif;max-width:760px;margin:4vh auto;padding:24px;color:#292235;background:#f6f4fb}
 section{padding:18px 26px;background:white;border-radius:20px;margin:16px 0;border:1px solid #e6e1ef}
 a,b{color:#623bad}code{overflow-wrap:anywhere;background:#f3eef9;padding:2px 6px}h2{font-size:20px;margin:0}h1{line-height:1.2}
 </style>
-<body><b>LOCAL AI STUDIO &nbsp; / &nbsp; WINDOWS x64</b>
-<h1>От установки до первого кадра</h1>
-<p>Запустите Studio через меню «Пуск». Откройте <b>Настройки → Стартовая интеграция</b>. На диске с программой оставьте свободное место для архивов, распаковки и копий моделей. Для загрузок понадобится интернет.</p>
-<section><h2>1. Подключите ComfyUI</h2>
-<p>Скачайте <a href="https://docs.comfy.org/installation/comfyui_portable_windows">ComfyUI Portable для Windows</a> под свою видеокарту. Распакуйте архив. В блоке ComfyUI Portable нажмите «Выбрать папку» и укажите каталог, в котором рядом лежат <code>ComfyUI</code> и <code>python_embeded</code>.</p>
-<p>Studio скопирует движок в <code>engines/ComfyUI</code>. Папку моделей исходного движка подключите отдельно.</p></section>
-<section><h2>2. Добавьте модель изображения</h2>
-<p>На странице <a href="https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/blob/main/sd_xl_base_1.0.safetensors">SDXL Base 1.0</a> выберите Download. Нужен один файл <code>sd_xl_base_1.0.safetensors</code>. В Studio нажмите «Основная модель → Файлы» и выберите его. Папка назначения — <code>models/checkpoints</code>.</p>
-<p>Нажмите «Запустить движки», дождитесь запуска ComfyUI и обновите список. В «Настройки → Основные» нажмите «Сохранить».</p></section>
-<section><h2>3. Проверьте генерацию</h2>
-<p>В разделе «Генерация» выберите SDXL и размер 1024 × 1024. Вставьте в <b>Positive prompt</b> текст <code>a blue ceramic vase on a wooden table, soft sunlight</code> и нажмите «Сгенерировать». Для этого примера не нужны Ollama и LoRA.</p></section>
-<section><h2>4. Добавьте русский чат и перевод по желанию</h2>
-<p>Распакуйте <a href="https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip">Ollama для Windows x64</a>. В стартовой интеграции выберите <code>ollama.exe</code> рядом с папкой <code>lib</code>. Запустите движки. В разделе «Модели» скачайте Qwen 2.5 7B для промптов, Qwen3 4B или 8B для чата. Для описания картинок добавьте Qwen 2.5 VL 3B.</p></section>
-<p>Если список пуст, проверьте пути и нажмите «Проверить движки». При ошибке памяти уменьшите разрешение и используйте один кадр. <a href="https://github.com/S0Luten/AI_Soft_Dev/blob/main/docs/INSTALL.ru.md">Полное руководство</a> · <a href="https://github.com/S0Luten/AI_Soft_Dev/releases">Обновления</a></p></body></html>
+<body><b>Sad0Loje SoftDev &nbsp; / &nbsp; WINDOWS x64</b>
+<h1>Две папки для ваших моделей</h1>
+<p>Полный комплект Windows x64 включает ComfyUI Portable с Python и llama.cpp для CPU. Модели подготовьте самостоятельно. Для генерации рассчитано на NVIDIA с совместимым драйвером CUDA 12.6. Если у вас лёгкая сборка, сначала добавьте движки.</p>
+<section><h2>1. Скопируйте модели</h2>
+<p><a href="models/checkpoints/">models/checkpoints</a> — полная модель изображения .safetensors, например SDXL с VAE. Не кладите сюда LoRA или отдельный UNet.</p>
+<p><a href="models/gguf/">models/gguf</a> — одна или несколько одиночных текстовых моделей .gguf с шаблоном Chat или Instruct. Для начала рекомендуем одну. Не используйте mmproj и файлы из разбитых наборов.</p>
+<p>Вы можете использовать только чат или только изображения. Для картинок по готовому английскому промпту текстовая модель не требуется. <a href="models/loras/">LoRA</a> необязательны.</p></section>
+<section><h2>2. Запустите Sad0Loje SoftDev</h2><p>Если окно уже открыто, перейдите в Настройки → Стартовая интеграция и нажмите «Подключить модели». Дождитесь появления файлов в списках, затем нажмите «Завершить настройку». Выбранный GGUF загрузится при первом запросе. Для обычного чата и промптов Ollama не требуется.</p></section>
+<section><h2>3. Проверьте результат</h2><p>Выберите модель в «Генерации» и вставьте в позитивный промпт <code>a blue ceramic vase on a wooden table, soft sunlight</code>. Для проверки чата отправьте «Привет».</p>
+<p>Если нужна помощь, проверьте свободную память, драйвер и соответствие файлов папкам. Все части установщика .bin оставляйте рядом с Setup.exe до окончания установки.</p></section></body></html>

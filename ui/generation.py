@@ -111,7 +111,7 @@ class GenerationForm(QTabWidget):
         self.tags.setToolTip("Модели с собственным форматом тегов используют его автоматически.")
         self.fields["vae"].setToolTip("Пустое поле использует VAE из checkpoint.")
         self.style = QLineEdit()
-        self.style.setPlaceholderText("Аниме по умолчанию")
+        self.style.setPlaceholderText("Без заданного стиля")
         self.adult_mode = QToolButton()
         self.adult_mode.setObjectName("adultMode")
         self.adult_mode.setText("◇")

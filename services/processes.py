@@ -51,6 +51,10 @@ class Processes:
                 "--port",
                 str(address.port or 8188),
             ]
+            if settings.live_preview:
+                arguments += ["--preview-method", "latent2rgb", "--preview-size", "256"]
+            if settings.ip_adapter:
+                arguments += ["--whitelist-custom-nodes", "ComfyUI_IPAdapter_plus"]
             if standalone:
                 arguments += ["--windows-standalone-build"]
             if settings.comfy_cpu:
@@ -81,6 +85,8 @@ class Processes:
                 raise ValueError("Укажите путь к ollama.exe.")
             arguments = [str(executable.resolve()), "serve"]
             cwd = executable.resolve().parent
+            if settings.offline:
+                env["OLLAMA_NO_CLOUD"] = "1"
             env["OLLAMA_HOST"] = address.netloc
             if settings.ollama_models:
                 settings.ollama_models.mkdir(parents=True, exist_ok=True)

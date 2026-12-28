@@ -1,4 +1,4 @@
-param([string]$Compiler = $env:INNO_SETUP_PATH)
+param([string]$Compiler = $env:INNO_SETUP_PATH, [switch]$Light)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
 if (!$Compiler) {
@@ -8,8 +8,31 @@ if (!$Compiler) {
 if (!(Test-Path -LiteralPath $Compiler)) { throw 'Provide the path to ISCC.exe with -Compiler.' }
 $version = & .venv/Scripts/python.exe -c 'from app.version import VERSION; print(VERSION)'
 if ($LASTEXITCODE) { throw 'Cannot read application version.' }
-& $Compiler "/DStudioVersion=$version" installer/LocalAIStudio.iss
+$defines = @("/DStudioVersion=$version")
+if ($Light) {
+    $out = 'release'
+    $base = "LocalAIStudio_Setup_v${version}_x64"
+} else {
+    $out = 'release/Full'
+    $base = "Sad0Loje_SoftDev_${version}_Setup"
+    foreach ($required in @('ComfyUI/ComfyUI/main.py','ComfyUI/ComfyUI/LICENSE',
+        'ComfyUI/python_embeded/python.exe','ComfyUI/python_embeded/python312._pth',
+        'ComfyUI/python_embeded/Lib/site-packages/torch/__init__.py',
+        'llama.cpp/LICENSE-llama.cpp','llama.cpp/llama-server.exe','llama.cpp/llama.dll','llama.cpp/llama-server-impl.dll')) {
+        if (!(Test-Path -LiteralPath "engines/$required" -PathType Leaf)) {
+            throw "Missing engines/$required. See docs/BUILD-FULL.md. Use -Light only for the app-only package."
+        }
+    }
+    $defines += '/DWithEngines'
+}
+& $Compiler @defines installer/LocalAIStudio.iss
 if ($LASTEXITCODE) { throw 'Inno Setup compilation failed.' }
-$name = "LocalAIStudio_Setup_v${version}_x64.exe"
-$hash = (Get-FileHash -Algorithm SHA256 "release/$name").Hash.ToLowerInvariant()
-Set-Content -Encoding ascii 'release/SHA256SUMS.txt' "$hash  $name"
+$files = @(Get-ChildItem -LiteralPath $out -File | Where-Object {
+    $_.Name -eq "$base.exe" -or $_.Name -like "$base-*.bin"
+})
+if (!$Light -and $files.Count -lt 2) { throw 'Missing setup data.' }
+$checksums = foreach ($file in $files) {
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+    "$hash  $($file.Name)"
+}
+Set-Content -Encoding ascii "$out/SHA256SUMS.txt" $checksums

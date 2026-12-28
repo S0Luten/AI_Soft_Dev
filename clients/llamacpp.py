@@ -22,7 +22,10 @@ def inventory(root: Path | None):
     return {
         PREFIX + p.name: p
         for p in sorted(base.glob("*.gguf"))
-        if p.is_file() and p.resolve().parent == base and not p.name.startswith("mmproj")
+        if p.is_file()
+        and p.resolve().parent == base
+        and not p.name.lower().startswith("mmproj")
+        and "-of-" not in p.stem.lower()[-9:]
     }
 
 
@@ -139,8 +142,21 @@ async def session(root, settings, selected, fallback, cpu):
                     except httpx.TransportError:
                         pass
                     await asyncio.sleep(0.35)
-            yield LlamaCpp(http), selected, settings.roleplay_context
+            yield LlamaCpp(http), "studio", settings.roleplay_context
     finally:
         if process.poll() is None:
             process.kill()
         await asyncio.to_thread(process.wait)
+
+
+@asynccontextmanager
+async def prompt_session(window, selected):
+    if selected.startswith(PREFIX):
+        async with window.roleplay.inference:
+            async with session(
+                window.workspace, window.settings, selected, "", window.settings.cpu
+            ) as (client, alias, _):
+                yield client, alias
+    else:
+        async with window.http(window.settings.ollama) as http:
+            yield Ollama(http), selected

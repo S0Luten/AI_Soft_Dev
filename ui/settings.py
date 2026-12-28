@@ -48,6 +48,12 @@ class SettingsPage(QScrollArea):
             ("releases", "GitHub Releases · owner/repo"),
             ("cpu", "Ollama на CPU"),
             ("comfy_cpu", "ComfyUI на CPU"),
+            ("live_preview", "Мини-превью ComfyUI · после перезапуска движка"),
+            ("ip_adapter", "IP-Adapter SDXL · после перезапуска движка"),
+            (
+                "offline",
+                "Запретить обновления и загрузки · поиск разрешается отдельно в «Интернет-справке»",
+            ),
             ("low_vram", "ComfyUI --lowvram"),
             ("auto_start", "Запуск движков при старте"),
         ):

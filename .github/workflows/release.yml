@@ -1,4 +1,4 @@
-name: Windows release
+name: Windows app-only release
 on:
   push:
     tags: ['v*']
@@ -20,7 +20,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: ./scripts/setup.ps1
       - run: choco install innosetup --version=6.5.3 -y --no-progress
-      - run: ./scripts/release.ps1 -Tag $env:GITHUB_REF_NAME
+      - run: ./scripts/release.ps1 -Light -Tag $env:GITHUB_REF_NAME
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64

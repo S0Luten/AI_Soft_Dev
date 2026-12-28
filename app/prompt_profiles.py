@@ -54,7 +54,7 @@ def prompt_profile(checkpoint: str, tags: bool = False) -> PromptProfile:
     if is_anima(checkpoint):
         return PromptProfile(
             "Anima",
-            "Describe the foreground, action and background in English. Use anime tags for visible details.",
+            "Describe the foreground, action and background in English. Use concise visual tags only when requested, otherwise write natural English.",
             20 if tags else None,
         )
     if is_animagine(checkpoint):
@@ -66,9 +66,9 @@ def prompt_profile(checkpoint: str, tags: bool = False) -> PromptProfile:
             "Leave quality and rating tags to the app.",
             20,
         )
-    if is_jankun(checkpoint):
+    if is_noob_vpred(checkpoint):
         return PromptProfile(
-            "JANKUN V-Pred (NoobAI XL)",
+            "JANKUN V-Pred (NoobAI XL)" if is_jankun(checkpoint) else "NoobAI XL V-Pred",
             "Use short Danbooru-style tags for subject, action, framing and visible setting. "
             "Keep artist names and embeddings out unless provided. Leave quality tags to the app.",
             20,
@@ -76,9 +76,15 @@ def prompt_profile(checkpoint: str, tags: bool = False) -> PromptProfile:
     if is_hd(checkpoint):
         return PromptProfile(
             "Hentai Diffusion (SD 1.x)",
-            "Use a compact list of direct anime tags for the subject, pose, clothing and setting. "
+            "Use a compact list of direct visual tags for the subject, pose, clothing and setting. "
             "Put the most important details first. Omit checkpoint-specific score, source and rating tags.",
             12,
+        )
+    if any(key in checkpoint.casefold() for key in ("janku", "noob", "illustrious")):
+        return PromptProfile(
+            "Illustrious XL" if "illustrious" in checkpoint.casefold() else "NoobAI XL",
+            "Use concise English Danbooru tags, subject count and names first, then visible attributes, pose, framing and setting. No Pony score or source tags.",
+            24,
         )
     name = "SDXL Base" if is_sdxl_base(checkpoint) else "Stable Diffusion (generic)"
     return PromptProfile(
@@ -109,6 +115,11 @@ def is_jankun(checkpoint: str) -> bool:
     )
 
 
+def is_noob_vpred(checkpoint: str) -> bool:
+    name = checkpoint.replace(chr(92), "/").rsplit("/", 1)[-1]
+    return is_jankun(name) or bool(re.search(r"noob[ _.-]*ai.*v[ _.-]*pred", name, re.I))
+
+
 def is_hd(checkpoint: str) -> bool:
     name = checkpoint.replace("\\", "/").rsplit("/", 1)[-1].casefold()
     return name.startswith("hentai-diffusion") or bool(
@@ -122,12 +133,12 @@ def is_sdxl_base(checkpoint: str) -> bool:
 
 
 def generation_preset(checkpoint: str) -> dict[str, int | float | str]:
-    if is_jankun(checkpoint):
+    if is_noob_vpred(checkpoint):
         return {
             "width": 832,
             "height": 1216,
             "steps": 30,
-            "cfg": 5,
+            "cfg": 5 if is_jankun(checkpoint) else 4.5,
             "sampler": "euler",
             "scheduler": "sgm_uniform",
             "vae": "",
@@ -151,6 +162,16 @@ def generation_preset(checkpoint: str) -> dict[str, int | float | str]:
             cfg=2.0 if turbo else 4.0,
             sampler="euler" if turbo else "er_sde",
             scheduler="simple",
+            vae="",
+        )
+    if any(key in checkpoint.casefold() for key in ("janku", "noob", "illustrious")):
+        return dict(
+            width=832,
+            height=1216,
+            steps=28,
+            cfg=5.5,
+            sampler="euler_ancestral",
+            scheduler="normal",
             vae="",
         )
     if is_pony(checkpoint) or is_animagine(checkpoint) or is_sdxl_base(checkpoint):
@@ -207,9 +228,9 @@ def format_prompt[T: Prompt](prompt: T, checkpoint: str, adult_art: bool) -> T:
             tags[:1] = [*tags[:1], "safe"]
         if tags:
             tags.extend(("masterpiece", "high score", "great score"))
-    if is_jankun(checkpoint) or is_hd(checkpoint):
+    if is_noob_vpred(checkpoint) or is_hd(checkpoint):
         tags = [tag for tag in tags if tag.casefold() not in QUALITY_TAGS | ANIMAGINE_RATINGS]
-        if tags and is_jankun(checkpoint):
+        if tags and is_noob_vpred(checkpoint):
             tags[:0] = ["masterpiece", "best quality"]
             if not adult_art:
                 tags.insert(2, "safe")

@@ -426,6 +426,8 @@ class Pages:
         model = self.preferences.fields["vision_model"].currentText().strip()
         checkpoint = self.form.fields["checkpoint"].currentText()
         adult_art = self.adult_art
+        explicit = self.explicit_art
+        style = self.form.style.text()
         self.statusBar().showMessage(f"Читаю изображение через {model or 'Ollama'}…")
         try:
             encoded = await asyncio.to_thread(vision_image, source)
@@ -433,16 +435,21 @@ class Pages:
                 prompt = await Ollama(http).describe_image(
                     encoded,
                     model,
+                    style=style,
                     cpu=self.settings.cpu,
                     tags=self.form.tags.isChecked(),
                     adult_art=adult_art,
+                    explicit=explicit,
+                    analysis=self.layout_settings.value("vision_mode", "detailed", type=str),
                     checkpoint=checkpoint,
                 )
         except OSError as error:
             raise ValueError("Не удалось открыть изображение. Проверьте формат и файл.") from error
         if (
-            checkpoint != self.form.fields["checkpoint"].currentText()
+            style != self.form.style.text()
+            or checkpoint != self.form.fields["checkpoint"].currentText()
             or adult_art != self.adult_art
+            or explicit != self.explicit_art
         ):
             raise ValueError("Модель или режим изменились. Составьте промпт ещё раз.")
         self.form.fields["description"].setPlainText(prompt.description)
@@ -521,8 +528,48 @@ class Pages:
             except ValueError as error:
                 self.error(error)
 
-    async def start_engines(self) -> None:
+    async def start_engines(self, automatic=False) -> None:
+        if getattr(self, "engines_starting", False):
+            return
+        self.engines_starting = True
+        try:
+            await self._start_local_engines(automatic)
+        finally:
+            self.engines_starting = False
+
+    async def _start_local_engines(self, automatic):
         for engine in ("comfy", "ollama"):
+            if (
+                engine == "ollama"
+                and self.settings.ollama_exe
+                and not self.settings.ollama_exe.is_file()
+            ):
+                continue
+            if engine == "comfy" and (
+                not self.settings.comfy_dir
+                or not (self.settings.comfy_dir / "ComfyUI/main.py").is_file()
+            ):
+                continue
+            if (
+                engine == "comfy"
+                and self.settings.comfy_models
+                and (automatic or self.settings.first_run)
+            ):
+                root = self.settings.comfy_models
+                if (
+                    not any(
+                        next((root / folder).rglob(glob), None)
+                        for folder in ("checkpoints", "diffusion_models")
+                        for glob in ("*.safetensors", "*.ckpt", "*.sft")
+                    )
+                    and not self.settings.comfy_model_paths
+                    and not any(
+                        (self.settings.comfy_dir / "ComfyUI/models/checkpoints").glob(
+                            "*.safetensors"
+                        )
+                    )
+                ):
+                    continue
             url = getattr(self.settings, engine)
             route = "/system_stats" if engine == "comfy" else "/api/tags"
             async with self.http(url) as http:
@@ -558,6 +605,9 @@ class Pages:
                 atomic_write(Path(target), report.encode("utf-8"))
 
     async def update_check(self) -> None:
+        if self.settings.offline:
+            self.statusBar().showMessage("Включён локальный режим.")
+            return
         from services.updates import latest, prepare_update
 
         if not self.settings.releases:

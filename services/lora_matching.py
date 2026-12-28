@@ -3,18 +3,20 @@ import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
 from app.config import Settings
 from app.prompt_profiles import is_anima, is_animagine, is_hd, is_jankun, is_pony, is_sdxl_base
 from app.schema import Lora
+from services.characters import normalize_names, recognized_names
 
 FAMILIES = {
     "anima": r"anima(?:base\d+)?",
     "illustrious": r"(?:illustrious(?:[ _.-]*xl)?|ilxl|illu|il)",
     "pony": r"pdxl|pony(?:[ _.-]*v6(?:[ _.-]*xl)?)?",
     "animagine": r"animagine(?:[ _.-]*xl)?",
-    "noobai": r"noob[ _.-]*ai(?:[ _.-]*xl)?",
+    "noobai": r"(?:noob(?:[ _.-]*ai)?(?:[ _.-]*xl)?|nai-xl|jankun?)",
     "sd15": r"sd[ _.-]*1[ _.-]*5",
     "sdxl": r"sd[ _.-]*xl",
 }
@@ -25,7 +27,7 @@ FAMILY_MARKER = re.compile(
     re.IGNORECASE,
 )
 GENERIC = {"anime", "art", "lora", "model", "style", "character", "xl", "v"}
-MAX_AUTO = 2
+
 # Training checkpoint identifiers from ss_new_sd_model_hash, independent of file names.
 TRAINING_BASES = {
     "67ab2fd8ec439a89b3fedb15cc65f54336af163c7eb5e4f2acc98f090a29b0b3": "pony",
@@ -44,6 +46,23 @@ class Rule:
     checkpoints: tuple[str, ...] = ()
     source: str = "Имя файла"
     suggestions: tuple[str, ...] = ()
+    topic: str = ""
+
+    def display_name(self) -> str:
+        stem = PurePosixPath(self.name.replace(chr(92), "/")).stem
+        subject = next(
+            (alias for alias in self.aliases if alias and words(alias) != words(stem)), stem
+        )
+        family = {
+            "sdxl": "SDXL",
+            "sd15": "SD1.5",
+            "illustrious": "Illustrious",
+            "noobai": "NoobAI",
+            "pony": "Pony",
+            "anima": "Anima",
+            "animagine": "Animagine",
+        }.get(self.family, self.family or "не определено")
+        return f"{subject}_{family}"
 
     def compatible(self, checkpoint: str) -> bool:
         if not checkpoint:
@@ -260,6 +279,43 @@ def metadata_rule(model: Path, family: str, fallback: str) -> Rule:
     )
 
 
+WARCRAFT_RACES = {
+    "draenei-wc-richy-v1_ixl": (
+        "drnei",
+        ("draenei", "дренеи", "дреней", "дренейка", "дренеев", "дренейку"),
+    ),
+    "nightelf-wc-richy-v1_ixl": (
+        "nghtelf",
+        (
+            "night elf",
+            "ночные эльфы",
+            "ночной эльф",
+            "ночная эльфийка",
+            "ночную эльфийку",
+            "ночных эльфов",
+            "кальдорай",
+            "night elves",
+        ),
+    ),
+    "bloodelf-wc-richy-v1_ixl": (
+        "bldelf",
+        (
+            "blood elf",
+            "кровавые эльфы",
+            "кровавый эльф",
+            "кровавая эльфийка",
+            "кровавую эльфийку",
+            "кровавых эльфов",
+            "эльф крови",
+            "эльфийка крови",
+            "эльфы крови",
+            "синдорай",
+            "blood elves",
+        ),
+    ),
+}
+
+
 def read_rule(name: str, roots: tuple[Path, ...]) -> Rule:
     relative = PurePosixPath(name.replace("\\", "/"))
     stem = relative.stem
@@ -283,6 +339,9 @@ def read_rule(name: str, roots: tuple[Path, ...]) -> Rule:
         rule = replace(metadata_rule(model, family, fallback), name=name)
         if rule.family == "checkpoint":
             return rule
+        if stem.casefold() in WARCRAFT_RACES and rule.family == "illustrious":
+            trigger, aliases = WARCRAFT_RACES[stem.casefold()]
+            rule = replace(rule, aliases=aliases + rule.aliases, trigger=trigger, topic="race")
         try:
             with model.with_suffix(".studio.json").open("rb") as stream:
                 raw = stream.read(8193)
@@ -315,7 +374,16 @@ def read_rule(name: str, roots: tuple[Path, ...]) -> Rule:
         checkpoints = tuple(
             value.replace(chr(92), "/").casefold() for value in allowed if isinstance(value, str)
         )
-        return Rule(name, family, aliases or rule.aliases, trigger, checkpoints, "Правило Studio")
+        topic = data.get("topic", "")
+        return Rule(
+            name,
+            family,
+            aliases or rule.aliases,
+            trigger,
+            checkpoints,
+            "Правило Studio",
+            topic=words(topic)[:60] if isinstance(topic, str) else "",
+        )
     return rule
 
 
@@ -329,6 +397,30 @@ def load_rules(settings: Settings, names: list[str]) -> list[Rule]:
     return [read_rule(name, directories) for name in dict.fromkeys(names)]
 
 
+AUTO_LIMIT = 3
+TOPICS = {
+    "character": "character персонаж cosplay",
+    "clothing": "outfit dress clothes clothing lingerie costume uniform hoodie одежда платье белье",
+    "lighting": "lighting sunlight sunset shadows light flash neon свет освещение закат",
+    "background": "background room interior bedroom scenery environment city landscape фон комната спальня",
+    "detail": "detail detailer slider enhance anatomy eyes hands детализация руки глаза",
+    "style": "style artist watercolor sketch manga realistic illustration rendering стиль манга",
+    "pose": "pose position sitting squatting kneeling allfours standing doggystyle cowgirl sex поза",
+}
+
+
+@lru_cache(maxsize=2048)
+def topic_for(rule):
+    if rule.topic:
+        return rule.topic
+    if recognized_names(rule.name) or any(recognized_names(a) for a in rule.aliases):
+        return "character"
+    tokens = set(words(rule.name).split())
+    return next(
+        (topic for topic, keys in TOPICS.items() if tokens.intersection(keys.split())), "other"
+    )
+
+
 def match_loras(
     rules: list[Rule],
     checkpoint: str,
@@ -340,7 +432,9 @@ def match_loras(
     if not checkpoint:
         return []
     manual = {lora.name: lora for lora in configured}
-    sources = words(positive), words(description)
+    topics = {r.name: topic_for(r) for r in rules if r.compatible(checkpoint)}
+    occupied = {topics[item.name] for item in configured if item.enabled and item.name in topics}
+    sources = tuple(words(t) + " " + words(normalize_names(t)) for t in (positive, description))
     candidates = []
     for rule in rules:
         if not rule.compatible(checkpoint) or rule.name in excluded:
@@ -348,9 +442,15 @@ def match_loras(
         lora = manual.get(rule.name, Lora(name=rule.name, enabled=False))
         if lora.enabled:
             continue
+        names = recognized_names(rule.name)
         phrases = (
             alias.strip()
-            for alias in (*rule.aliases, *lora.tags.split(","), lora.trigger or rule.trigger)
+            for alias in (
+                *names,
+                *rule.aliases,
+                *lora.tags.split(","),
+                lora.trigger or rule.trigger,
+            )
         )
         hits = []
         for alias in phrases:
@@ -377,21 +477,46 @@ def match_loras(
                     ),
                 )
             )
-    # Skip ambiguous variants that match the same phrase with the same confidence.
-    duplicates = Counter((score, phrase) for score, phrase, _ in candidates)
     candidates.sort(key=lambda item: item[0], reverse=True)
-    selected = []
-    for score, phrase, match in candidates:
-        if duplicates[score, phrase] != 1:
-            continue
-        if any(
-            contains(previous, phrase) or contains(phrase, previous) for previous, _ in selected
+    chosen = []
+    for _, phrase, match in candidates:
+        topic = topics[match.lora.name]
+        if topic in occupied or any(
+            contains(previous, phrase) or contains(phrase, previous) for previous, _ in chosen
         ):
             continue
-        selected.append((phrase, match))
-        if len(selected) == MAX_AUTO:
+        occupied.add(topic)
+        strength = {
+            "character": 0.8,
+            "style": 0.55,
+            "lighting": 0.45,
+            "detail": 0.4,
+            "background": 0.55,
+        }.get(topic, 0.7)
+        changes = {
+            key: strength
+            for key in ("strength_model", "strength_clip")
+            if getattr(match.lora, key) == 1
+        }
+        chosen.append(
+            (phrase, Match(match.lora.model_copy(update=changes), match.alias, match.trigger))
+        )
+        if len(chosen) >= AUTO_LIMIT:
             break
-    return [match for _, match in selected]
+    factor = {1: 1, 2: 0.9, 3: 0.8}.get(len(chosen), 1)
+    return [
+        Match(
+            m.lora.model_copy(
+                update={
+                    "strength_model": round(m.lora.strength_model * factor, 3),
+                    "strength_clip": round(m.lora.strength_clip * factor, 3),
+                }
+            ),
+            m.alias,
+            m.trigger,
+        )
+        for _, m in chosen
+    ]
 
 
 def apply_matches(positive: str, matches: list[Match]) -> str:

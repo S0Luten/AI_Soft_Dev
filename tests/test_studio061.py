@@ -64,7 +64,7 @@ def test_mask_and_private_export(tmp_path, qtbot):
         assert not img.info and img.getpixel((0, 0)) == (255, 0, 0, 255)
 
 
-def test_branch(qtbot, tmp_path):
+def test_edit_preserves_chat(qtbot, tmp_path):
     window = Window(workspace_defaults(tmp_path), tmp_path / "settings.yaml")
     qtbot.addWidget(window)
     window.react_ready = asyncio.Event()
@@ -72,11 +72,15 @@ def test_branch(qtbot, tmp_path):
     store = window.roleplay.store
     store.append_turn(1, "before", "answer")
     bridge.chat(1, "memory", "persistent")
-    bridge.chat(1, "branch", [0, "after"])
-    assert store.history(1)[0]["content"] == "before"
-    assert store.history(bridge.active_chat) == [{"role": "user", "content": "after"}]
-    branch = window.roleplay.chats[-1]
-    assert window.layout_settings.value(branch.character_key + "_memory") == "persistent"
+    slots = store.slots()
+    bridge.chat(1, "edit_turn", [0, "after"])
+    assert store.history(1) == [
+        {"role": "user", "content": "after"},
+        {"role": "assistant", "content": "answer"},
+    ]
+    assert store.slots() == slots
+    chat = window.roleplay.chats[0]
+    assert window.layout_settings.value(chat.character_key + "_memory") == "persistent"
 
 
 @pytest.mark.asyncio

@@ -32,7 +32,7 @@ def test_matches_whole_aliases_for_the_selected_family():
     assert apply_matches("portrait, mei_ow", matches) == "portrait, mei_ow"
 
 
-def test_loads_sidecars_only_for_available_models_and_skips_ambiguous_names(tmp_path):
+def test_loads_sidecars_only_for_available_models_and_selects_one_variant_per_topic(tmp_path):
     settings = workspace_defaults(tmp_path)
     root = settings.comfy_models / "loras"
     root.mkdir(parents=True)
@@ -44,10 +44,13 @@ def test_loads_sidecars_only_for_available_models_and_skips_ambiguous_names(tmp_
         encoding="utf-8",
     )
     rules = load_rules(settings, names)
-    assert not match_loras(rules, PONY, "Mei", "", [], set())
+    assert len(match_loras(rules, PONY, "Mei", "", [], set())) == 1
     matches = match_loras(rules, PONY, "", "Портрет Мэй из Overwatch", [], set())
     assert [match.lora.name for match in matches] == ["unknown.safetensors"]
-    assert not match_loras(load_rules(settings, names[:2]), PONY, "", "Мэй из Overwatch", [], set())
+    assert (
+        len(match_loras(load_rules(settings, names[:2]), PONY, "", "Мэй из Overwatch", [], set()))
+        == 1
+    )
 
 
 def test_auto_selection_reaches_generation_and_honors_manual_override(qtbot, tmp_path):
@@ -86,3 +89,24 @@ def test_auto_selection_reaches_generation_and_honors_manual_override(qtbot, tmp
     bridge.dispatch("auto_lora", "false")
     assert window.form.configured_loras[0].enabled
     window.worker = None
+
+
+def test_auto_three_distinct_topics():
+    from services.lora_matching import topic_for
+
+    rules = [
+        Rule(name, "noobai", (name,))
+        for name in ("sunlight", "light", "dress", "bedroom", "detail", "pose")
+    ]
+    hits = match_loras(
+        rules,
+        "NoobAI-XL-Vpred-v1.0.safetensors",
+        "sunlight light dress bedroom detail pose",
+        "",
+        [],
+        set(),
+    )
+    assert len(hits) == 3
+    assert (
+        len({topic_for(rule) for rule in rules if any(x.lora.name == rule.name for x in hits)}) == 3
+    )

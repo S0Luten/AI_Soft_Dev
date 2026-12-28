@@ -3,16 +3,28 @@ import json
 import time
 from collections.abc import Callable
 from datetime import datetime
+from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
+
+from PIL import Image, ImageStat
 
 from app.config import atomic_write
 from app.schema import Generation
 from app.version import VERSION
-from clients.comfyui import Comfy
+from clients.comfyui import Comfy, OutOfVRAM
 from services.images import png
 from services.workflow import Edit, workflow
 from storage.library import Library
+
+
+def check_frame(data):
+    with Image.open(BytesIO(data)) as frame:
+        frame.load()
+        sample = frame.convert("RGB").resize((64, 64))
+        if max(ImageStat.Stat(sample).stddev) < 1.5:
+            return "Почти однотонный кадр. Проверьте LoRA, CFG и VAE."
+    return ""
 
 
 async def generate(
@@ -47,12 +59,48 @@ async def generate(
             if cancelled.is_set() and await client.cancel(identifier):
                 return
             state("GENERATING_IMAGE")
-            images = await client.wait(identifier, progress)
+            try:
+                images = await client.wait(identifier, progress)
+            except OutOfVRAM:
+                if cancelled.is_set():
+                    return
+                if "VAEDecodeTiled" not in nodes or not any(
+                    n["class_type"] == "VAEDecode" for n in graph.values()
+                ):
+                    raise
+                state("VRAM · повтор с декодированием по частям")
+                queue = await client.json("GET", "/queue")
+                if queue.get("queue_running") or queue.get("queue_pending"):
+                    raise
+                (
+                    await client.http.post(
+                        "/free", json={"free_memory": True, "unload_models": True}
+                    )
+                ).raise_for_status()
+                for node in graph.values():
+                    if node["class_type"] == "VAEDecode":
+                        node["class_type"] = "VAEDecodeTiled"
+                        node["inputs"].update(
+                            tile_size=384, overlap=64, temporal_size=64, temporal_overlap=8
+                        )
+                metadata["recovery"] = "tiled_vae"
+                if cancelled.is_set():
+                    return
+                identifier = await client.submit(graph)
+                active(identifier)
+                if cancelled.is_set() and await client.cancel(identifier):
+                    return
+                images = await client.wait(identifier, progress)
             if cancelled.is_set():
                 return
             state("DOWNLOADING")
             for image in images:
                 data = await client.download(image)
+                warning = await asyncio.to_thread(check_frame, data)
+                if warning:
+                    metadata["warning"] = warning
+                else:
+                    metadata.pop("warning", None)
                 key = uuid4().hex
                 path = output / f"{key}.png"
                 metadata["seconds"] = round(time.monotonic() - started, 2)
@@ -68,6 +116,8 @@ async def generate(
 
                 await asyncio.to_thread(persist)
                 image_ready(path, seed)
+                if warning:
+                    state(warning)
         except Exception as error:
             if cancelled.is_set():
                 return

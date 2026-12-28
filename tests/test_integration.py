@@ -170,3 +170,14 @@ async def test_import_via_settings(qtbot, tmp_path, monkeypatch):
     bridge.integration.choose("checkpoints", "file")
     assert bridge.integration.error and "Сохраните" in bridge.integration.result
     assert not (tmp_path / "new").exists()
+
+
+def test_direct_gguf_discovery(tmp_path):
+    from clients.llamacpp import PREFIX, inventory
+
+    folder = tmp_path / "models/gguf"
+    good = put(folder / "Тест Chat.gguf", b"GGUF")
+    put(folder / "mmproj-test.gguf")
+    put(folder / "test-00001-of-00002.gguf")
+    put(folder / "loading.gguf.part")
+    assert inventory(tmp_path) == {PREFIX + good.name: good}

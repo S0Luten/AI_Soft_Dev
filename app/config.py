@@ -25,6 +25,9 @@ class Settings(BaseModel):
     comfy_models: Path | None = None
     comfy_model_paths: Path | None = None
     comfy_lora_dir: Path | None = None
+    live_preview: bool = False
+    ip_adapter: bool = False
+    offline: bool = False
     low_vram: bool = False
     comfy_cpu: bool = False
     auto_start: bool = False

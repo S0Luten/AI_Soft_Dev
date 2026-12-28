@@ -96,11 +96,11 @@ async def test_roleplay_and_pony_extraction_use_separate_systems():
     assert prompt.positive_prompt.split(", ") == [
         *PONY_SCORES,
         "rating_safe",
-        "source_anime",
         "adult woman",
         "red umbrella",
         "correct anatomy",
         "natural proportions",
+        "high quality",
     ]
 
 

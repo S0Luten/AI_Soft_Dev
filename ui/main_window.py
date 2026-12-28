@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMainWindow,
     QMenu,
-    QMessageBox,
     QProgressBar,
     QPushButton,
     QSplitter,
@@ -32,7 +31,9 @@ from app.prompt_profiles import explicit_rating, prompt_profile
 from app.schema import Generation
 from app.version import VERSION
 from clients.comfyui import Comfy, GenerationError
+from clients.llamacpp import inventory, prompt_session
 from clients.ollama import Ollama
+from services.characters import CHARACTERS, recognized_names
 from services.generation import generate
 from services.images import EXPORT_FORMATS, export_image, import_image
 from services.lora_matching import Match, Rule, apply_matches, load_rules, match_loras
@@ -42,7 +43,7 @@ from services.references import MAX_SELECTION, Reference, search_references
 from services.workflow import Edit, choices
 from storage.library import Library
 from storage.roleplay import RoleplayStore
-from ui.dialog import show_dialog
+from ui import chrome
 from ui.generation import GenerationForm
 from ui.model_picker import fill_model_picker
 from ui.pages import Pages
@@ -75,10 +76,17 @@ class Window(QMainWindow, Pages, Projects):
         self.prompt_origin: tuple[str, str] | None = None
         self.prompt_transfer = 0
         self.completed_frames = {False: [], True: []}
+        self.live_frame = None
+        self.frame_id = 0
+        self.embedding_selection = {}
+        self.zsa = False
+        self.lora_scale = 1.0
         self.auto_lora = False
         self.lora_rules: list[Rule] = []
         self.excluded_loras: set[str] = set()
         self.web_enabled = False
+        self.web_auto = False
+        self.character_lookup: asyncio.Task | None = None
         self.web_results: list[Reference] = []
         self.web_selected: set[int] = set()
         self.web_task: asyncio.Task | None = None
@@ -89,8 +97,9 @@ class Window(QMainWindow, Pages, Projects):
         self.layout_settings = QSettings(
             str(config.parent / "interface.ini"), QSettings.Format.IniFormat
         )
-        self.setWindowTitle(f"Local AI Studio  ·  {VERSION}")
+        self.setWindowTitle(f"Sad0Loje SoftDev  ·  {VERSION}")
         self.setWindowIcon(QIcon(str(resource("resources/studio.ico"))))
+        chrome.install(self)
         self.resize(1240, 850)
         self.setMinimumSize(820, 600)
         geometry = self.layout_settings.value("geometry")
@@ -105,7 +114,7 @@ class Window(QMainWindow, Pages, Projects):
         header.setObjectName("studioHeader")
         toolbar = QHBoxLayout(header)
         toolbar.setContentsMargins(12, 4, 4, 4)
-        brand = QLabel("Local AI Studio", header)
+        brand = QLabel("Sad0Loje SoftDev", header)
         brand.setObjectName("studioBrand")
         toolbar.addWidget(brand)
         toolbar.addStretch()
@@ -289,7 +298,16 @@ class Window(QMainWindow, Pages, Projects):
         return "prompt_model_18plus" if self.project_mode else "prompt_model"
 
     async def discover(self) -> None:
+        direct = list(inventory(self.workspace))
         self.roleplay.list_models(self.roleplay.models)
+
+        def select_text(names):
+            selected = self.layout_settings.value(self.prompt_model_key, "", type=str)
+            if not selected and not names and direct:
+                selected = direct[0]
+            fill_model_picker(
+                self.form.prompt_model, [*names, *direct], selected, "Из настроек Studio"
+            )
 
         async def comfy():
             async with self.http(self.settings.comfy) as http:
@@ -313,12 +331,7 @@ class Window(QMainWindow, Pages, Projects):
                 client = Ollama(http)
                 models = await client.models()
                 text_models = await client.completion_models(models)
-                fill_model_picker(
-                    self.form.prompt_model,
-                    text_models,
-                    self.layout_settings.value(self.prompt_model_key, "", type=str),
-                    "Из настроек Studio",
-                )
+                select_text(text_models)
                 self.roleplay.list_models(text_models)
                 for key in ("text_model", "vision_model"):
                     field = self.preferences.fields[key]
@@ -333,6 +346,21 @@ class Window(QMainWindow, Pages, Projects):
                 )
 
         results = await asyncio.gather(comfy(), ollama(), return_exceptions=True)
+        if not isinstance(results[1], str):
+            select_text([])
+            self.roleplay.list_models([])
+            if direct:
+                results[1] = f"GGUF · {len(direct)}"
+            elif not self.settings.ollama_exe or not self.settings.ollama_exe.is_file():
+                results[1] = "Текст · добавьте GGUF"
+        if (
+            not isinstance(results[0], str)
+            and direct
+            and not (
+                self.settings.comfy_dir and (self.settings.comfy_dir / "ComfyUI/main.py").is_file()
+            )
+        ):
+            results[0] = "Изображения · не подключены"
         self.statusBar().showMessage(
             "   |   ".join(
                 value if isinstance(value, str) else f"{engine} · API недоступен"
@@ -396,6 +424,14 @@ class Window(QMainWindow, Pages, Projects):
             if rule and (rule.family or rule.checkpoints) and not rule.compatible(checkpoint):
                 continue
             if item.enabled:
+                if self.lora_scale == 0:
+                    continue
+                item = item.model_copy(
+                    update={
+                        key: max(-10, min(10, getattr(item, key) * self.lora_scale))
+                        for key in ("strength_model", "strength_clip")
+                    }
+                )
                 active.append(Match(item, "", item.trigger or (rule.trigger if rule else "")))
         return active
 
@@ -415,12 +451,25 @@ class Window(QMainWindow, Pages, Projects):
     def set_web_enabled(self, enabled: bool) -> None:
         self.web_enabled = enabled
         if not enabled:
+            self.set_character_lookup(False)
             if self.web_task and not self.web_task.done():
                 self.web_task.cancel()
                 self.web_task = None
             self.web_results.clear()
             self.web_selected.clear()
             self.web_status = ""
+
+    def set_character_lookup(self, enabled: bool) -> None:
+        self.web_auto = self.web_enabled and enabled
+        if not self.web_auto and self.character_lookup:
+            self.character_lookup.cancel()
+            self.character_lookup = None
+
+    async def character_articles(self, name):
+        if not self.web_enabled or not self.web_auto:
+            return []
+        async with httpx.AsyncClient(timeout=5, trust_env=False) as web:
+            return await search_references(web, name + " " + CHARACTERS[name][1], "en")
 
     def active_references(self) -> tuple[Reference, ...]:
         if not self.web_enabled:
@@ -438,6 +487,8 @@ class Window(QMainWindow, Pages, Projects):
         self.web_task = self.spawn(self.lookup_references(query, language))
 
     async def lookup_references(self, query: str, language: str) -> None:
+        if not self.web_enabled:
+            return
         try:
             async with httpx.AsyncClient(timeout=10, trust_env=False) as http:
                 results = await search_references(http, query, language)
@@ -521,26 +572,70 @@ class Window(QMainWindow, Pages, Projects):
         adult_art = self.adult_art
         explicit = self.explicit_art
         references = self.active_references()
+        style = self.form.style.text()
         self.form.compose.setEnabled(False)
         self.statusBar().showMessage("Составляю промпт…")
         try:
-            async with self.http(self.settings.ollama) as http:
-                prompt = await Ollama(http).compose(
-                    description,
-                    model,
+            enriched = description
+            prompt_refs = references
+            names = recognized_names(description) if transcript is None else []
+            for name in names:
+                _, series, visual = CHARACTERS[name]
+                enriched += f"\nCharacter reference: {name} ({series}), {visual}. User changes take priority."
+            if (
+                self.web_enabled
+                and self.web_auto
+                and names
+                and not references
+                and not (self.web_task and not self.web_task.done())
+            ):
+                name = names[0]
+                try:
+                    lookup = asyncio.create_task(self.character_articles(name))
+                    self.character_lookup = lookup
+                    try:
+                        rows = await lookup
+                    except asyncio.CancelledError:
+                        if asyncio.current_task().cancelling():
+                            raise
+                        rows = None
+                    finally:
+                        if self.character_lookup is lookup:
+                            self.character_lookup = None
+                    if self.web_enabled and self.web_auto and rows is not None:
+                        found = next(
+                            (r for r in rows if name.casefold() in r.title.casefold()), None
+                        )
+                        if found:
+                            prompt_refs = (*references, found)
+                            self.web_results = [
+                                found,
+                                *[r for r in self.web_results if r.page_id != found.page_id],
+                            ]
+                            self.web_status = "Справка для промпта · " + found.title
+                        else:
+                            self.web_status = "Нет точной статьи. Использовано локальное описание."
+                except (httpx.HTTPError, ValueError):
+                    self.web_status = "Википедия недоступна. Использовано локальное описание."
+            async with prompt_session(self, model) as (client, alias):
+                prompt = await client.compose(
+                    enriched,
+                    alias,
                     tags=self.form.tags.isChecked(),
                     cpu=self.settings.cpu,
-                    style=self.form.style.text(),
+                    style=style,
+                    creative=self.layout_settings.value("creative_prompt", False, type=bool),
                     adult_art=adult_art,
                     explicit=explicit,
                     checkpoint=checkpoint,
                     transcript=transcript,
-                    references=references,
+                    references=prompt_refs,
                 )
             if (
                 checkpoint != self.form.fields["checkpoint"].currentText()
                 or adult_art != self.adult_art
                 or explicit != self.explicit_art
+                or style != self.form.style.text()
                 or model != self.prompt_model()
                 or references != self.active_references()
             ):
@@ -577,7 +672,51 @@ class Window(QMainWindow, Pages, Projects):
         finally:
             self.form.compose.setEnabled(True)
 
-    def prepare_generation(self) -> Generation:
+    def with_embeddings(self, checkpoint, positive, negative):
+        root = self.settings.comfy_models
+        if root:
+            for name, side in self.embedding_selection.get(checkpoint, {}).items():
+                token = "embedding:" + name
+                if (
+                    Path(name).name != name
+                    or not (root / "embeddings" / (name + ".safetensors")).is_file()
+                ):
+                    continue
+                from services.lightweight import compatibility
+
+                if (
+                    side in ("positive", "negative")
+                    and compatibility(root / "embeddings" / (name + ".safetensors"), checkpoint)
+                    == "несовместим"
+                ):
+                    raise ValueError(f"Embedding {name} не подходит к размерности модели.")
+                if side == "positive" and token not in positive:
+                    positive += ", " + token
+                elif side == "negative" and token not in negative:
+                    negative += ", " + token
+        if (
+            self.zsa
+            and root
+            and any(x in checkpoint.lower() for x in ("illustrious", "noob", "janku"))
+        ):
+            for side in ("POS", "NEG"):
+                name = f"ZSA_IL_{side}_V2"
+                token = "embedding:" + name
+                if (root / "embeddings" / (name + ".safetensors")).is_file():
+                    if side == "POS" and token not in positive:
+                        positive += ", " + token
+                    if side == "NEG" and token not in negative:
+                        negative += ", " + token
+        return positive, negative
+
+    def generate_without_loras(self):
+        try:
+            settings = self.prepare_generation(skip_loras=True)
+            self.enqueue(settings.model_copy(update={"batch_count": 1, "batch_size": 1}))
+        except (ValueError, OSError) as exc:
+            self.error(exc)
+
+    def prepare_generation(self, *, skip_loras=False) -> Generation:
         settings = self.form.settings()
         if self.prompt_origin:
             checkpoint, positive = self.prompt_origin
@@ -587,7 +726,11 @@ class Window(QMainWindow, Pages, Projects):
                 raise ValueError(
                     "Этот промпт составлен для другой модели. Составьте его заново или отредактируйте вручную."
                 )
-        matches = self.effective_loras(settings.checkpoint, settings.loras, self.automatic_loras())
+        matches = (
+            []
+            if skip_loras
+            else self.effective_loras(settings.checkpoint, settings.loras, self.automatic_loras())
+        )
         positive, negative = apply_defaults(
             apply_matches(settings.positive, matches),
             settings.negative,
@@ -596,6 +739,7 @@ class Window(QMainWindow, Pages, Projects):
         )
         if self.explicit_art:
             positive = explicit_rating(positive, settings.checkpoint)
+        positive, negative = self.with_embeddings(settings.checkpoint, positive, negative)
         loras = {match.lora.name: match.lora for match in matches}
         return settings.model_copy(
             update={"positive": positive, "negative": negative, "loras": list(loras.values())}
@@ -739,10 +883,23 @@ class Window(QMainWindow, Pages, Projects):
                         self.set_generation_state("CANCELLED")
                         continue
                     comfy = Comfy(http)
+                    if self.settings.live_preview:
+
+                        def frame(data):
+                            self.live_frame = data
+                            self.frame_id += 1
+
+                        comfy.preview = frame
                     edit = None
                     if edit_input:
                         mode, source, mask, model = edit_input
-                        size = None if mode == "upscale" else (settings.width, settings.height)
+                        size = (
+                            None
+                            if mode == "upscale"
+                            else (512, 512)
+                            if mode == "ipadapter"
+                            else (settings.width, settings.height)
+                        )
                         encoded = await asyncio.to_thread(import_image, source, mask, size)
                         remote = await comfy.upload(encoded)
                         edit = Edit(mode, remote, model)
@@ -759,6 +916,13 @@ class Window(QMainWindow, Pages, Projects):
                         edit,
                     )
                 state = "CANCELLED" if self.cancelled.is_set() else "COMPLETED"
+                if self.generation_state.startswith("Почти однотонный"):
+                    state = self.generation_state
+                elif state == "COMPLETED" and not edit_input and settings.batch_count == 1:
+                    key = "eta/" + settings.checkpoint.replace("/", "_")
+                    seconds = time.monotonic() - started
+                    self.layout_settings.setValue(key, seconds / settings.steps)
+
                 self.statusBar().showMessage(state)
                 if state == "COMPLETED":
                     self.details.setText(
@@ -771,6 +935,7 @@ class Window(QMainWindow, Pages, Projects):
                 self.failed = self.active_job
                 self.error(error)
             finally:
+                self.live_frame = None
                 self.timing_timer.stop()
                 self.generation_started = None
                 self.timing.setText("—")
@@ -784,35 +949,30 @@ class Window(QMainWindow, Pages, Projects):
             self.prompt_receipt = settings.model_dump(mode="json") | {"seed": str(settings.seed)}
 
     async def cancel(self) -> None:
-        if self.prompt_task and not self.prompt_task.done():
-            self.prompt_task.cancel()
-            self.statusBar().showMessage("CANCELLED")
+        previous = self.pending
+        self.pending = []
+        try:
+            self.persist_queue()
+        except OSError as error:
+            self.pending = previous
+            self.error(error)
             return
         self.cancelled.set()
+        if self.prompt_task and not self.prompt_task.done():
+            self.prompt_task.cancel()
+        self.statusBar().showMessage("CANCELLED")
         if self.inflight:
             client, identifier = self.inflight
-            if await client.cancel(identifier):
-                if self.inflight == (client, identifier) and self.worker:
+            try:
+                removed = await client.cancel(identifier, allow_interrupt=True)
+                if removed and self.inflight == (client, identifier) and self.worker:
                     self.worker.cancel()
                     await asyncio.gather(self.worker, return_exceptions=True)
                     self.inflight = None
-                    if self.pending:
-                        self.worker = self.spawn(self.run_queue())
-                self.statusBar().showMessage("CANCELLED")
-            else:
-                confirm = QMessageBox(
-                    QMessageBox.Icon.Warning,
-                    "ComfyUI",
-                    "Прервать задачу на сервере? Старые версии ComfyUI могут прервать "
-                    "другую задачу, если очередь успела измениться.",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    self,
+            except httpx.HTTPError:
+                self.statusBar().showMessage(
+                    "Локальная очередь очищена. ComfyUI недоступен для остановки текущего кадра."
                 )
-                confirm.setDefaultButton(QMessageBox.StandardButton.No)
-                if await show_dialog(confirm) == QMessageBox.StandardButton.Yes:
-                    if self.inflight == (client, identifier):
-                        await client.cancel(identifier, allow_interrupt=True)
-                self.statusBar().showMessage("Ожидается завершение задачи на сервере.")
 
     def update_progress(self, value: int, maximum: int) -> None:
         if not 0 <= value <= maximum or maximum <= 0:
@@ -842,6 +1002,13 @@ class Window(QMainWindow, Pages, Projects):
             remaining = "Завершение обработки"
         elif estimate is None:
             remaining = "Ожидаем данные о шагах"
+            if self.active_job and not self.active_job[2]:
+                job = self.active_job[1]
+                average = self.layout_settings.value(
+                    "eta/" + job.checkpoint.replace("/", "_"), 0, type=float
+                )
+                if average:
+                    remaining = f"По последнему кадру ≈ {duration(max(1, int(average * job.steps - now + self.generation_started)))}"
         else:
             remaining = f"Осталось ≈ {duration(estimate)} (текущий пакет)"
         self.timing.setText(f"Прошло {elapsed}  ·  {remaining}")
@@ -893,12 +1060,20 @@ class Window(QMainWindow, Pages, Projects):
         if path and path.exists():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve())))
 
+    def nativeEvent(self, event_type, message):
+        if getattr(self, "studio_strip", False) and event_type == b"windows_generic_MSG":
+            result = chrome.handle(self, message)
+            if result is not None:
+                return result
+        return super().nativeEvent(event_type, message)
+
     def apply_theme(self) -> None:
         theme = "light" if self.settings.theme == "light" else "dark"
         stylesheet = "".join(
             resource(f"ui/{name}.qss").read_text(encoding="utf-8") for name in ("layout", theme)
         )
         self.setStyleSheet(stylesheet)
+        chrome.refresh(self)
         self.theme_button.setText("Тёмная тема" if theme == "light" else "Светлая тема")
 
     def toggle_theme(self) -> None:
@@ -928,8 +1103,11 @@ class Window(QMainWindow, Pages, Projects):
                 self.save_project()
             prepare_model_dirs(settings)
             save_settings(self.config, settings, self.workspace)
+            was_offline = self.settings.offline
             old_database = self.settings.database
             self.settings = settings
+            if settings.offline and not was_offline:
+                self.set_web_enabled(False)
             if settings.database != old_database:
                 self.load_project(self.project_mode)
             self.apply_theme()

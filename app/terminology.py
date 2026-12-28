@@ -1,5 +1,18 @@
 import re
 
+INTIMATE_GUIDANCE = (
+    "Translate Russian by meaning, not by adding related actions. "
+    "пеггинг or пегинг = pegging, страпон = strap-on, анальная пробка = butt plug, "
+    "анальные шарики = anal beads, массажёр простаты = prostate massager, "
+    "анальные ласки пальцами = anal fingering, анилингус = anilingus, "
+    "кунилингус or куннилингус = cunnilingus, стимуляция клитора = clitoral stimulation, "
+    "вульва = vulva, влагалище = vagina, анус = anus, член in sexual context = penis. "
+    "Distinguish anal from vaginal penetration. Anatomy or a toy alone does not imply use. "
+    "Preserve who acts and who receives. Do not infer gender from anatomy. "
+    "Use male masturbation or female masturbation only when specified. "
+    "For one adult use solo. На четвереньках alone means all fours, not partner sex. "
+)
+
 RUSSIAN_TERMS = {
     "киска": (("pussy", "фиксированный перевод в Studio", "fixed Studio translation"),),
     "гейп": (("gape", "словарная форма заимствования", "dictionary form of this loanword"),),

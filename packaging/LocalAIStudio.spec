@@ -15,8 +15,8 @@ info = VSVersionInfo(
     ffi=FixedFileInfo(filevers=stamp, prodvers=stamp, mask=0x3f, flags=0,
                       OS=0x40004, fileType=1, subtype=0, date=(0, 0)),
     kids=[StringFileInfo([StringTable("040904B0", [
-        StringStruct("FileDescription", "Local AI Studio"),
-        StringStruct("ProductName", "Local AI Studio"),
+        StringStruct("FileDescription", "Sad0Loje SoftDev"),
+        StringStruct("ProductName", "Sad0Loje SoftDev"),
         StringStruct("FileVersion", version),
         StringStruct("ProductVersion", version),
     ])]), VarFileInfo([VarStruct("Translation", [1033, 1200])])],
