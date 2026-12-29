@@ -58,6 +58,7 @@ class GenerationForm(QTabWidget):
             ("batch_count", "Пакетов"),
             ("denoise", "Denoise"),
             ("hires", "Второй проход ×"),
+            ("region_grid", "Карта областей"),
             ("region_left", "Левая половина"),
             ("region_right", "Правая половина"),
         ):
@@ -72,7 +73,7 @@ class GenerationForm(QTabWidget):
                 field.setMaximumHeight(90)
             elif key.startswith("region_"):
                 field = QLineEdit()
-                field.setMaxLength(800)
+                field.setMaxLength(12000 if key == "region_grid" else 800)
             elif key == "hires":
                 field = QDoubleSpinBox()
                 field.setRange(1, 2)
@@ -256,7 +257,7 @@ class GenerationForm(QTabWidget):
 
     def load(self, settings: dict) -> None:
         for key, field in self.fields.items():
-            value = settings.get(key)
+            value = settings.get(key, "" if key.startswith("region_") else None)
             if value is None:
                 continue
             if isinstance(field, QComboBox):

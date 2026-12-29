@@ -234,6 +234,37 @@ def architecture(path, signature):
     return ""
 
 
+@lru_cache(maxsize=256)
+def sampled_id(path, signature):
+    from hashlib import sha256
+
+    size = signature[1]
+    digest = sha256(str(size).encode())
+    with path.open("rb") as stream:
+        for offset in sorted({0, size // 4, size // 2, 3 * size // 4, max(0, size - 65536)}):
+            stream.seek(offset)
+            digest.update(stream.read(65536))
+    return digest.hexdigest()
+
+
+def checkpoint_ids(root, names):
+    ids = {}
+    if root:
+        for name in dict.fromkeys(names):
+            path = Path(name)
+            if path.anchor or ".." in path.parts:
+                continue
+            for folder in ("checkpoints", "diffusion_models"):
+                model = root / folder / path
+                if signature := file_signature(model):
+                    try:
+                        ids[name] = sampled_id(model, signature)
+                    except OSError:
+                        pass
+                    break
+    return ids
+
+
 def checkpoint_families(root, names):
     families = {}
     if root:
@@ -484,6 +515,7 @@ TOPICS = {
 
 
 @lru_cache(maxsize=2048)
+@lru_cache(maxsize=2048)
 def topic_for(rule):
     if rule.topic:
         return rule.topic
@@ -565,7 +597,9 @@ def match_loras(
             "style": 0.55,
             "lighting": 0.45,
             "detail": 0.4,
-            "background": 0.55,
+            "background": 0.45,
+            "pose": 0.65,
+            "clothing": 0.60,
         }.get(topic, 0.7)
         changes = {
             key: strength

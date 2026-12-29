@@ -190,3 +190,17 @@ def test_adult_character_terms():
     assert visual_archetypes("Фембой и томбой") == "adult femboy и adult tomboy"
     assert visual_archetypes("с фембоем") == "с adult femboy"
     assert visual_archetypes("томбои") == "adult tomboys"
+
+
+def test_checkpoint_rename_identity(tmp_path):
+    from services.lora_matching import checkpoint_ids
+
+    root = tmp_path / "checkpoints"
+    root.mkdir()
+    original = root / "original.safetensors"
+    original.write_bytes(b"example model")
+    key = checkpoint_ids(tmp_path, [original.name])[original.name]
+    renamed = original.rename(root / "renamed.safetensors")
+    assert checkpoint_ids(tmp_path, [renamed.name])[renamed.name] == key
+    renamed.write_bytes(b"different weights")
+    assert checkpoint_ids(tmp_path, [renamed.name])[renamed.name] != key

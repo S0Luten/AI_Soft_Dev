@@ -14,7 +14,56 @@ class Message(BaseModel):
     content: str
 
 
+class Story(BaseModel):
+    world: str = Field("", max_length=1800)
+    goal: str = Field("", max_length=500)
+    voice: str = Field("", max_length=400)
+    perspective: Literal["auto", "first", "third"] = "auto"
+    initiative: int = Field(50, ge=0, le=100)
+    emotion: int = Field(50, ge=0, le=100)
+    pace: int = Field(50, ge=0, le=100)
+    continuation: bool = False
+
+    def instructions(self):
+        def level(n, low, normal, high):
+            return low if n < 34 else high if n > 66 else normal
+
+        view = {
+            "first": "От первого лица.",
+            "third": "От третьего лица.",
+            "auto": "Сохраняй лицо повествования.",
+        }
+        return " ".join(
+            [
+                view[self.perspective],
+                level(
+                    self.initiative,
+                    "Реагируй на выбор собеседника.",
+                    "Предлагай уместные действия.",
+                    "Сам развивай сюжет, предложи новый ход.",
+                ),
+                level(
+                    self.emotion,
+                    "Сдержанные эмоции.",
+                    "Покажи эмоции через поступки.",
+                    "Выразительные эмоции и внутренние мысли.",
+                ),
+                level(
+                    self.pace,
+                    "Замедли сцену, удели внимание деталям.",
+                    "Один сюжетный шаг за ответ.",
+                    "Продвигай события быстро, без пересказов.",
+                ),
+                "Не решай за пользователя. Не приписывай герою неизвестные ему факты.",
+                "Цель: " + self.goal if self.goal else "",
+                "Манера речи: " + self.voice if self.voice else "",
+                "Мир: " + self.world if self.world else "",
+            ]
+        )
+
+
 class Cast(BaseModel):
+    story: Story = Field(default_factory=Story)
     members: list[Character] = Field(default_factory=list, max_length=100)
     speaker: str = Field("", max_length=80)
     notes: dict[str, str] = Field(default_factory=dict, max_length=100)

@@ -165,6 +165,18 @@ def automatic_negative(
             },
             ("fused bodies", "merged faces"),
         ),
+        (
+            {"hand focus", "hands on hips", "open palms", "peace sign", "pointing"},
+            ("fused fingers", "extra digits", "broken wrists"),
+        ),
+        (
+            {"running", "jumping", "walking", "dynamic pose"},
+            ("dislocated joints", "twisted ankles"),
+        ),
+        (
+            {"portrait", "face focus", "close-up", "eye focus"},
+            ("misaligned eyes", "deformed pupils"),
+        ),
         ({"squatting", "kneeling", "sitting", "legs crossed"}, ("twisted knees", "fused legs")),
         (
             {"on all fours", "all fours", "doggystyle", "bent over"},

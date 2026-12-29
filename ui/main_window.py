@@ -286,8 +286,12 @@ class Window(QMainWindow, Pages, Projects):
     def render_key(checkpoint):
         return "render_profile/" + sha256(checkpoint.replace(chr(92), "/").encode()).hexdigest()
 
+    def profile_key(self, checkpoint):
+        identity = getattr(self, "checkpoint_ids", {}).get(checkpoint)
+        return "render_sample/" + identity if identity else self.render_key(checkpoint)
+
     def personal_profile(self, checkpoint):
-        raw = self.layout_settings.value(self.render_key(checkpoint), "", type=str)
+        raw = self.layout_settings.value(self.profile_key(checkpoint), "", type=str)
         if not raw:
             return {}
         try:
@@ -322,7 +326,7 @@ class Window(QMainWindow, Pages, Projects):
         profile = self.render_parameters(values)
         Generation(checkpoint=name, positive="profile", **profile)
         self.layout_settings.setValue(
-            self.render_key(name), json.dumps(profile, ensure_ascii=False)
+            self.profile_key(name), json.dumps(profile, ensure_ascii=False)
         )
         self.statusBar().showMessage("Сохранены настройки для " + name, 4000)
 
@@ -333,6 +337,7 @@ class Window(QMainWindow, Pages, Projects):
         defaults = generation_preset(name)
         if reset:
             self.layout_settings.remove(self.render_key(name))
+            self.layout_settings.remove(self.profile_key(name))
         selected = self.personal_profile(name) or defaults
         if not selected:
             selected = self.render_parameters(
@@ -383,7 +388,7 @@ class Window(QMainWindow, Pages, Projects):
                 await client.stats()
                 nodes = await client.nodes()
                 from app.prompt_profiles import set_local_families
-                from services.lora_matching import checkpoint_families
+                from services.lora_matching import checkpoint_families, checkpoint_ids
 
                 names = choices(nodes, "CheckpointLoaderSimple", "ckpt_name") + choices(
                     nodes, "UNETLoader", "unet_name"
@@ -391,6 +396,16 @@ class Window(QMainWindow, Pages, Projects):
                 families = await asyncio.to_thread(
                     checkpoint_families, self.settings.comfy_models, names
                 )
+                self.checkpoint_ids = await asyncio.to_thread(
+                    checkpoint_ids, self.settings.comfy_models, names
+                )
+                for filename in self.checkpoint_ids:
+                    old = self.render_key(filename)
+                    new = self.profile_key(filename)
+                    if self.layout_settings.contains(old):
+                        if not self.layout_settings.contains(new):
+                            self.layout_settings.setValue(new, self.layout_settings.value(old))
+                        self.layout_settings.remove(old)
                 set_local_families(families)
                 rules = await asyncio.to_thread(
                     load_rules, self.settings, choices(nodes, "LoraLoader", "lora_name")
@@ -983,11 +998,20 @@ class Window(QMainWindow, Pages, Projects):
                             if mode == "ipadapter"
                             else (settings.width, settings.height)
                         )
-                        encoded = await asyncio.to_thread(
-                            import_image, source, mask, size, mode == "detail"
+                        from services.images import detail_patch
+
+                        patch = None
+                        if mode == "detail" and model == "crop" and mask:
+                            patch = await asyncio.to_thread(detail_patch, source, mask)
+                        encoded = (
+                            patch[0]
+                            if patch
+                            else await asyncio.to_thread(
+                                import_image, source, mask, size, mode == "detail"
+                            )
                         )
                         remote = await comfy.upload(encoded)
-                        edit = Edit(mode, remote, model)
+                        edit = Edit(mode, remote, model, patch[1] if patch else None)
                     await generate(
                         comfy,
                         settings,

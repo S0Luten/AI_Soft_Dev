@@ -493,3 +493,17 @@ button.primary:hover{background:color-mix(in srgb,var(--accent) 91%,var(--text))
 .scene-builder :is(select,input,button){min-width:0;overflow-wrap:anywhere;white-space:normal}
 .scene-builder select,.scene-builder input:nth-of-type(n+3){grid-column:1/-1}
 .scene-builder .inline{flex-wrap:wrap}
+
+.story-settings{display:grid;gap:10px;border:0;padding:10px 0;min-width:0}
+.story-settings textarea{width:100%;margin-top:5px}
+.feedback-row{gap:3px;flex-wrap:wrap}
+.feedback-row button{padding:3px 6px;min-height:26px}
+.feedback-row select{max-width:175px}
+
+.zone-map{display:grid;gap:4px;margin-block:10px}
+.zone-map>div{display:flex;gap:4px}
+.zone-map span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:14px 5px;text-align:center;border-radius:9px;background:color-mix(in srgb,currentColor 8%,transparent)}
+.zone-map span:nth-child(even){background:color-mix(in srgb,#9181e1 24%,transparent)}
+.zones[open],.scene-link{display:grid;gap:8px;min-width:0;padding:8px 0}
+.scene-link strong,.scene-link small{overflow-wrap:anywhere}
+.history .bubble p{font-size:var(--reading-size,16px);line-height:1.55}

@@ -81,3 +81,28 @@ def test_long_recall_isolated(tmp_path):
     assert len(hits) == 1 and "сундуке" in hits[0]
     store.append_turn(1, "нашла компас", "Да")
     assert len(store.recall(1, "компас", 0)) == 2
+
+
+def test_story_roundtrip():
+    from services.chat_json import Cast, Story
+
+    group = Cast(story=Story(world="город на воде", perspective="third", initiative=100))
+    restored = Cast.model_validate_json(group.model_dump_json())
+    assert "город на воде" in restored.story.instructions()
+    assert "третьего" in restored.story.instructions()
+    assert not Cast.model_validate({}).story.continuation
+
+
+def test_feedback_threshold(tmp_path):
+    import json
+
+    from storage.library import Library
+
+    db = Library(tmp_path / "images.db")
+    for n in range(5):
+        db.save(str(n), "now", "COMPLETED", None, json.dumps(dict(checkpoint="a", steps=30, cfg=5)))
+        db.rate(str(n), 5 if n < 3 else 1, "Лицо")
+    assert db.feedback("a")["best"][1] == 3
+    assert not db.feedback("b")["count"]
+    db.rate("0", 0)
+    assert db.feedback("a")["best"] is None

@@ -64,6 +64,8 @@ class LlamaCpp(Ollama):
                             raise ValueError("llama.cpp прервала ответ.")
                         if event.get("choices"):
                             choice = event["choices"][0]
+                            if choice.get("finish_reason"):
+                                self.truncated = choice["finish_reason"] == "length"
                             finished = finished or choice.get("finish_reason") in ("stop", "length")
                             result += (choice.get("delta") or {}).get("content") or ""
                             on_text(result)

@@ -308,6 +308,7 @@ class Ollama:
         context_tokens: int = 4096,
         summary: str = "",
         memories=(),
+        auto_continue=False,
         length="detailed",
         references: tuple[Reference, ...] = (),
         explicit: bool = False,
@@ -412,20 +413,56 @@ class Ollama:
             "limit": options["num_predict"],
             "messages": len(history),
         }
+        self.truncated = False
+        previous = next((m["content"] for m in reversed(messages) if m["role"] == "assistant"), "")
+
+        def repeated(reply):
+            from difflib import SequenceMatcher
+
+            a, b = previous.casefold().split(), reply.casefold().split()
+            return (
+                min(len(a), len(b)) >= 22 and SequenceMatcher(None, a[:400], b[:400]).ratio() > 0.86
+            )
+
         answer = await self.chat(model, system, history, cpu=cpu, on_text=on_text, options=options)
-        if _drift(answer):
+        if _drift(answer) or repeated(answer):
             if on_text:
                 on_text("")
+            self.truncated = False
             answer = await self.chat(
                 model,
-                system + " Только русский язык, кириллица. Не переходи на другие языки.",
+                system
+                + " Только русский язык, кириллица. Продолжи новым действием, не повторяй прошлую реплику.",
                 history,
                 cpu=cpu,
                 on_text=on_text,
-                options={**options, "temperature": 0.35},
+                options={**options, "temperature": 0.35 if _drift(answer) else 0.8},
             )
             if _drift(answer):
                 raise ValueError("Модель дважды сменила язык. Проверьте язык примеров в карточке.")
+        if self.truncated and auto_continue and not length.isdigit():
+            budget = min(384, context_tokens - _cost(system) - 256)
+            tail = _fit(answer, min(900, context_tokens - _cost(system) - budget - 200))
+            if tail and budget >= 64:
+                try:
+                    more = await self.chat(
+                        model,
+                        system,
+                        [
+                            {
+                                "role": "user",
+                                "content": "Закончи последнюю мысль в этом фрагменте ответа по-русски, без повторения текста: "
+                                + tail,
+                            }
+                        ],
+                        cpu=cpu,
+                        options={**options, "num_predict": budget},
+                        on_text=(lambda t: on_text(answer + " " + t)) if on_text else None,
+                    )
+                    if more.strip() and not _drift(more) and not answer.endswith(more.strip()):
+                        answer += " " + more.strip()
+                except (httpx.HTTPError, ValueError):
+                    pass
         return answer
 
     async def discuss(self, model: str, messages: list[dict[str, str]], *, cpu: bool = True) -> str:
@@ -609,6 +646,7 @@ class Ollama:
                     content += chunk.get("message", {}).get("content", "")
                     on_text(content)
                     if chunk.get("done") and content.strip():
+                        self.truncated = chunk.get("done_reason") == "length"
                         return content.strip()
             raise ValueError("Ответ Ollama не завершён.")
         for attempt in range(3):

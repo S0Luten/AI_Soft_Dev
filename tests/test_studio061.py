@@ -185,3 +185,47 @@ async def test_frame_check():
         base_url="http://localhost", transport=httpx.MockTransport(handler)
     ) as client:
         assert await Ollama(client).check_frame("test:latest", "image", "scene", cpu=True) == "ok"
+
+
+def test_grid_one_pass(nodes):
+    import json
+
+    from app.schema import Generation
+    from services.workflow import workflow
+
+    nodes["ConditioningSetAreaPercentage"] = {}
+    nodes["ConditioningCombine"] = {}
+    for n in range(2, 7):
+        grid = json.dumps(dict(columns=3, strength=0.8, texts=[str(i) for i in range(n)]))
+        g = workflow(
+            Generation(checkpoint="sdxl.safetensors", positive="sky", region_grid=grid), 42, nodes
+        )
+        areas = [
+            v["inputs"] for v in g.values() if v["class_type"] == "ConditioningSetAreaPercentage"
+        ]
+        assert len(areas) == n
+        assert abs(sum(a["width"] * a["height"] for a in areas) - 1) < 1e-6
+        assert sum(v["class_type"] == "KSampler" for v in g.values()) == 1
+
+
+def test_detail_patch_keeps_background(tmp_path):
+    from io import BytesIO
+
+    from PIL import Image, ImageDraw
+
+    from services.images import detail_patch, restore_detail
+
+    src = tmp_path / "img.png"
+    mask = tmp_path / "mask.png"
+    Image.new("RGB", (960, 720), "red").save(src)
+    m = Image.new("L", (960, 720))
+    ImageDraw.Draw(m).rectangle((0, 0, 50, 50), fill=255)
+    m.save(mask)
+    data, patch = detail_patch(src, mask)
+    assert Image.open(BytesIO(data)).size == (512, 512)
+    buf = BytesIO()
+    Image.new("RGB", (512, 512), "blue").save(buf, "PNG")
+    out = Image.open(BytesIO(restore_detail(buf.getvalue(), patch)))
+    assert out.size == (960, 720)
+    assert out.getpixel((1, 1))[:3] == (0, 0, 255)
+    assert out.getpixel((51, 51))[:3] == (255, 0, 0)

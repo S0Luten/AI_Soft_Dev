@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 
 from app.prompt_profiles import is_anima, is_noob_vpred, is_pony
-from app.schema import Generation
+from app.schema import Generation, RegionPlan
 
 
 @dataclass(frozen=True)
@@ -9,6 +9,7 @@ class Edit:
     mode: str
     image: str
     model: str = ""
+    patch: tuple | None = None
 
 
 def choices(nodes: dict, node: str, key: str) -> list[str]:
@@ -92,17 +93,27 @@ def workflow(settings: Generation, seed: int, nodes: dict, edit: Edit | None = N
             vae = add("VAELoader", vae_name=require("VAELoader", "vae_name", settings.vae))
         positive = add("CLIPTextEncode", clip=clip, text=settings.positive)
         negative = add("CLIPTextEncode", clip=clip, text=settings.negative)
-        for x, text in ((0.0, settings.region_left), (0.5, settings.region_right)):
+        regions = (
+            RegionPlan.model_validate_json(settings.region_grid).areas()
+            if settings.region_grid
+            else [
+                (0, 0, 0.5, 1, 1, settings.region_left),
+                (0.5, 0, 0.5, 1, 1, settings.region_right),
+            ]
+        )
+        if edit and edit.patch:
+            regions = []
+        for x, y, width, height, strength, text in regions:
             if text.strip():
                 local = add("CLIPTextEncode", clip=clip, text=text)
                 area = add(
                     "ConditioningSetAreaPercentage",
                     conditioning=local,
-                    width=0.5,
-                    height=1.0,
+                    width=width,
+                    height=height,
                     x=x,
-                    y=0.0,
-                    strength=1.0,
+                    y=y,
+                    strength=strength,
                 )
                 positive = add("ConditioningCombine", conditioning_1=positive, conditioning_2=area)
         if edit and edit.mode == "controlnet":

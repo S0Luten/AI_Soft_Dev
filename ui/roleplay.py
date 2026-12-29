@@ -308,7 +308,7 @@ class RoleplayChat(QWidget):
             context += "\n" + window.layout_settings.value(
                 self.character_key + "_scene", "", type=str
             )
-            context += "\nУчитывай изменения отношений, цели и обстановку. Проявляй инициативу, развивай действие без повторов и без реплик за пользователя."
+            context = cast.story.instructions() + "\n" + context
             if retry and not continuing:
                 context += "\nДай другой вариант ответа с новым действием и формулировкой."
             async with (
@@ -348,6 +348,7 @@ class RoleplayChat(QWidget):
                     context,
                     summary=summary,
                     memories=memory_hits,
+                    auto_continue=cast.story.continuation,
                     length=window.layout_settings.value(
                         self.character_key + "_length", "detailed", type=str
                     ),

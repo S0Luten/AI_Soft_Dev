@@ -61,6 +61,21 @@ class Lora(BaseModel):
     trigger: str = Field("", max_length=240)
 
 
+class RegionPlan(BaseModel):
+    columns: int = Field(ge=1, le=3)
+    strength: float = Field(ge=0.1, le=2)
+    texts: list[
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=800)]
+    ] = Field(min_length=2, max_length=6)
+
+    def areas(self):
+        rows = (len(self.texts) + self.columns - 1) // self.columns
+        for index, text in enumerate(self.texts):
+            row, col = divmod(index, self.columns)
+            cells = min(self.columns, len(self.texts) - row * self.columns)
+            yield col / cells, row / rows, 1 / cells, 1 / rows, self.strength, text
+
+
 class Generation(BaseModel):
     checkpoint: str = Field(min_length=1)
     description: str = ""
@@ -76,11 +91,19 @@ class Generation(BaseModel):
     batch_size: int = Field(1, ge=1, le=8)
     batch_count: int = Field(1, ge=1, le=100)
     hires: float = Field(1, ge=1, le=2)
+    region_grid: str = Field("", max_length=12000)
     region_left: str = Field("", max_length=800)
     region_right: str = Field("", max_length=800)
     denoise: float = Field(1, gt=0, le=1)
     vae: str = ""
     loras: list[Lora] = Field(default_factory=list)
+
+    @field_validator("region_grid")
+    @classmethod
+    def validate_regions(cls, value):
+        if value:
+            RegionPlan.model_validate_json(value)
+        return value
 
     @field_validator("vae")
     @classmethod

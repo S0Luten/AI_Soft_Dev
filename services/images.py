@@ -107,3 +107,43 @@ def transform(
         output = BytesIO()
         image.save(output, "PNG")
     atomic_write(target, output.getvalue())
+
+
+def detail_patch(source, mask):
+    """Prepare a bounded crop only when the selected area benefits from magnification."""
+    with Image.open(mask) as raw:
+        alpha = ImageOps.exif_transpose(raw).convert("L")
+    bounds = alpha.getbbox()
+    if not bounds:
+        raise ValueError("Маска пустая. Отметьте область коррекции белым.")
+    x, y, r, b = bounds
+    side = min(768, max(160, int(max(r - x, b - y) * 1.6)))
+    w, h = alpha.size
+    if side >= min(w, h) or max(r - x, b - y) > side or w * h < 512**2:
+        return None
+    left = min(w - side, max(0, (x + r - side) // 2))
+    top = min(h - side, max(0, (y + b - side) // 2))
+    box = (left, top, left + side, top + side)
+    size = 512 if side < 448 else 768
+    with Image.open(source) as raw:
+        base = ImageOps.exif_transpose(raw).convert("RGBA")
+    if base.size != alpha.size:
+        raise ValueError("Размер маски не совпадает с изображением.")
+    crop = base.crop(box)
+    region = alpha.crop(box)
+    crop = crop.convert("RGB").resize((size, size), Image.Resampling.LANCZOS)
+    crop.putalpha(ImageOps.invert(region.resize((size, size), Image.Resampling.BILINEAR)))
+    output = BytesIO()
+    crop.save(output, "PNG")
+    return output.getvalue(), (base, region, box)
+
+
+def restore_detail(data, patch):
+    base, region, box = patch
+    with Image.open(BytesIO(data)) as raw:
+        face = raw.convert("RGB").resize(region.size, Image.Resampling.LANCZOS)
+    output = base.copy()
+    output.paste(face, box, region)
+    buf = BytesIO()
+    output.save(buf, "PNG")
+    return buf.getvalue()

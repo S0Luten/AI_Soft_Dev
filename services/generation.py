@@ -96,6 +96,10 @@ async def generate(
             state("DOWNLOADING")
             for image in images:
                 data = await client.download(image)
+                if edit and edit.patch:
+                    from services.images import restore_detail
+
+                    data = await asyncio.to_thread(restore_detail, data, edit.patch)
                 warning = await asyncio.to_thread(check_frame, data)
                 if warning:
                     metadata["warning"] = warning

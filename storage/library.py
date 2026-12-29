@@ -25,6 +25,76 @@ class Library:
                     COMMIT;
                 """)
 
+            db.execute("""CREATE TABLE IF NOT EXISTS feedback(
+                image_id TEXT PRIMARY KEY, score INTEGER NOT NULL, reason TEXT NOT NULL DEFAULT '')""")
+
+    def rate(self, key, score, reason=""):
+        if type(score) is not int or not 0 <= score <= 5 or not isinstance(reason, str):
+            raise ValueError("Неверная оценка.")
+        with self.connection() as db:
+            if not db.execute(
+                "SELECT id FROM images WHERE id=? AND state='COMPLETED'", (key,)
+            ).fetchone():
+                raise ValueError("Кадр отсутствует в текущей галерее.")
+            if score:
+                db.execute(
+                    "INSERT OR REPLACE INTO feedback VALUES(?,?,?)",
+                    (key, score, reason[:60] if score < 4 else ""),
+                )
+            else:
+                db.execute("DELETE FROM feedback WHERE image_id=?", (key,))
+
+    def feedback(self, checkpoint):
+        import json
+        from collections import Counter
+
+        scores = {}
+        settings = Counter()
+        reasons = Counter()
+        sizes = Counter()
+        combos = Counter()
+        count = 0
+        with self.connection() as db:
+            for row in db.execute(
+                "SELECT f.*,i.metadata FROM feedback f JOIN images i ON f.image_id=i.id"
+            ):
+                scores[row["image_id"]] = [row["score"], row["reason"]]
+                params = json.loads(row["metadata"])
+                if params.get("checkpoint") != checkpoint:
+                    continue
+                count += 1
+                if row["reason"]:
+                    reasons[row["reason"]] += 1
+                if row["score"] >= 4 and params.get("steps") and params.get("cfg"):
+                    if params.get("width") and params.get("height"):
+                        sizes[f"{params['width']} × {params['height']}"] += 1
+                    combo = tuple(
+                        sorted(
+                            (item["name"], item.get("strength_model", 1))
+                            for item in params.get("loras", [])
+                            if item.get("enabled", True) and item.get("name")
+                        )
+                    )
+                    if combo:
+                        combos[combo] += 1
+                    settings[
+                        (
+                            params["steps"],
+                            params["cfg"],
+                            params.get("sampler", ""),
+                            params.get("scheduler", ""),
+                        )
+                    ] += 1
+        top = settings.most_common(1)
+        return {
+            "sizes": [item for item in sizes.most_common(2) if count >= 5 and item[1] >= 3],
+            "bundles": [item for item in combos.most_common(2) if count >= 5 and item[1] >= 3],
+            "scores": scores,
+            "count": count,
+            "reasons": reasons.most_common(3),
+            "best": top[0] if count >= 5 and top and top[0][1] >= 3 else None,
+        }
+
     @contextmanager
     def connection(self):
         db = sqlite3.connect(self.path, timeout=10)
@@ -71,4 +141,5 @@ class Library:
 
     def remove(self, identifier: str) -> None:
         with self.connection() as db:
+            db.execute("DELETE FROM feedback WHERE image_id=?", (identifier,))
             db.execute("DELETE FROM images WHERE id=?", (identifier,))

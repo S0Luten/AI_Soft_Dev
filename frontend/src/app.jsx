@@ -284,6 +284,31 @@ function ParameterHelp({ entries, children }) {
   </details>;
 }
 
+function Calibration({studio}){
+  const {field,snapshot:d,book,record}=studio;
+  const f=d.fields, base=book.calibration;
+  const same=base&&base.checkpoint===f.checkpoint;
+  function capture(){
+    const seed=String(f.seed||"").trim();
+    const fixed=/^[0-9]+$/.test(seed)?seed:String(crypto.getRandomValues(new Uint32Array(1))[0]);
+    const setup={checkpoint:f.checkpoint,cfg:f.cfg,steps:f.steps,seed:fixed,width:f.width,height:f.height};
+    record({calibration:setup});
+    apply(setup,0);
+  }
+  function apply(setup,delta){
+    const {steps,seed,width,height}=setup;
+    const cfg=Math.max(0,Math.min(30,Number(setup.cfg)+delta));
+    for(const [k,v] of Object.entries({seed,width,height,steps,cfg,hires:1,batch_size:1,batch_count:1}))field(k,v);
+  }
+  return <details className="lora-picker"><summary>Калибровка CFG · один кадр за раз</summary><div className="flow">
+    <small>Зафиксируйте размер, шаги и seed. При случайном seed будет выбран новый. Пакет и второй проход сбросятся до одного кадра. Не меняйте промпт и LoRA между проверками.</small>
+    <button disabled={!f.checkpoint||d.generationBusy} onClick={capture}>Зафиксировать текущие значения</button>
+    {same&&<><small>Seed {base.seed} · {base.steps} шагов · {base.width} × {base.height}</small>
+      <div className="inline">{[-0.5,0,0.5].map(delta=><button key={delta} disabled={d.generationBusy||base.cfg+delta<0||base.cfg+delta>30} onClick={()=>apply(base,delta)}>{delta===0?"Исходный":"CFG"} {(Number(base.cfg)+delta).toFixed(2)}</button>)}</div>
+      <small>Каждый вариант запускайте вручную. Сравните результаты в галерее, затем сохраните удачные параметры в личном профиле.</small></>}
+  </div></details>
+}
+
 function RenderOptions({ data, send, field, studio }) {
   const preset = data.generationPreset;
   const numbers = [
@@ -319,6 +344,7 @@ function RenderOptions({ data, send, field, studio }) {
       <button onClick={() => send("loras")}>Настроить LoRA</button>
       <button onClick={() => send("lora_folder")}>Папка LoRA</button>
     </div>
+    <Calibration studio={studio}/>
     <div className="model-profile">
       <strong>{data.personalProfile?.steps?"Личный профиль":"Стартовые настройки"}</strong>
       <small>Настройки записываются только по кнопке. При переключении загружается профиль этой модели с одним кадром. Seed, текст и LoRA в профиль не входят.</small>
@@ -335,7 +361,8 @@ function RenderOptions({ data, send, field, studio }) {
       <div className="flow">
         <Select label="Увеличение с детализацией" value={data.fields.hires} options={[["Выключено",1],["×1,25",1.25],["×1,5",1.5],["×2",2]]} onChange={(v) => field("hires",Number(v))} />
         <p className="muted">Начните с ×1,25 и одного кадра. Второй проход требует больше видеопамяти. Для Inpainting отключите его.</p>
-        <div className="grid-pair">{[["region_left","Слева"],["region_right","Справа"]].map(([key,title]) => <label key={key} className="text-field"><span>{title}</span><input maxLength={800} value={data.fields[key]} placeholder="Теги" onChange={(e) => field(key,e.target.value)} /></label>)}</div>
+        {data.fields.region_grid&&<button onClick={()=>field("region_grid","")}>Отключить карту конструктора для ручной разметки</button>}
+        <div className="grid-pair">{[["region_left","Слева"],["region_right","Справа"]].map(([key,title]) => <label key={key} className="text-field"><span>{title}</span><input disabled={!!data.fields.region_grid} maxLength={800} value={data.fields[key]} placeholder="Теги" onChange={(e) => field(key,e.target.value)} /></label>)}</div>
         <p className="muted">Общее описание действует на весь кадр. Здесь укажите отличия двух половин, например day и night.</p>
       </div>
     </details>
@@ -1044,7 +1071,17 @@ const styles = [
 ];
 function SceneBuilder({studio,pinTags}){
   const {book,record,field,snapshot:d}=studio;
-  const [rows,setRows]=useState([{},{}]),[setting,setSetting]=useState(""),[title,setTitle]=useState("");
+  const [initial]=useState(()=>studio.transfer?.current?.adult===d.adult?studio.transfer.current:null);
+  useEffect(()=>{if(studio.transfer)studio.transfer.current=null},[]);
+  const [rows,setRows]=useState(initial?.rows||[{},{}]),[setting,setSetting]=useState(initial?.setting||""),[title,setTitle]=useState(initial?.title||"");
+  const [layout,setLayout]=useState(initial?.layout||"auto"),[strength,setStrength]=useState(initial?.strength||0.85);
+  const columns=layout==="auto"?(rows.length<=3?rows.length:rows.length===4?2:3):Number(layout);
+  const texts=rows.map(r=>[r.visual,r.action].filter(Boolean).join(", ").trim());
+  const ready=rows.length>1&&texts.every(t=>t&&t.length<=800);
+  function regions(){
+    field("region_left","");field("region_right","");
+    field("region_grid",JSON.stringify({columns,strength,texts}));
+  }
   const actors=book.sceneActors||[], scenes=book.sceneLibrary||[], cards=[...actors,...d.characters];
   const update=(i,patch)=>setRows(rows.map((row,j)=>i===j?{...row,...patch}:row));
   const count=["","solo","two people","three people","four people","five people","six people"][rows.length];
@@ -1068,7 +1105,7 @@ function SceneBuilder({studio,pinTags}){
     field("description",description);
     field("positive",[count,...d.fields.positive.split(",").map(t=>t.trim()).filter(t=>t&&keep(t))].join(", "));
   }
-  return <details className="lora-picker scene-builder"><summary>Конструктор сцены · {rows.length} из 6</summary>
+  return <details open={!!initial||undefined} className="lora-picker scene-builder"><summary>Конструктор сцены · {rows.length} из 6</summary>
     <div className="flow">
       <input placeholder="Обстановка и общий сюжет" value={setting} onChange={e=>setSetting(e.target.value)}/>
       {rows.map((r,i)=><fieldset key={i}><legend>Персонаж {i+1}</legend>
@@ -1087,10 +1124,17 @@ function SceneBuilder({studio,pinTags}){
       <div className="inline">{suggestions.map(t=><button key={t} disabled={d.fields.positive.split(",").map(normalTag).includes(t)} onClick={()=>field("positive",[d.fields.positive,t].filter(Boolean).join(", "))}>{t}</button>)}</div>
       {recommended.length>0&&<small>По стилю и названию модели · нажмите для выбора</small>}
       {recommended.map(([file,rule])=><button key={file} disabled={file===d.fields.checkpoint} onClick={()=>field("checkpoint",file)}>{rule[2]} · {file}</button>)}
+      {rows.length>1&&<details className="zones"><summary>Области кадра · {rows.length}</summary>
+        <Select label="Расположение по порядку карточек" value={layout} options={[["Автоматически","auto"],["Сверху вниз","1"],["Два столбца","2"],["Три столбца","3"]]} onChange={setLayout}/>
+        <div className="zone-map">{Array.from({length:Math.ceil(rows.length/columns)},(_,i)=><div key={i}>{rows.slice(i*columns,(i+1)*columns).map((r,j)=><span key={j} title={texts[i*columns+j]}>{r.name||"№ "+(i*columns+j+1)}</span>)}</div>)}</div>
+        <label>Сила · {strength.toFixed(2)}<input type="range" min="0.1" max="1.5" step="0.05" value={strength} onChange={e=>setStrength(Number(e.target.value))}/></label>
+        <small>Для каждой зоны заполните внешность или действие английскими тегами до 800 символов. Общий промпт задаёт фон и стиль. Применение заменит предыдущую разметку.</small>
+        <button disabled={!ready} onClick={regions}>Применить зоны к кадру</button>
+      </details>}
       <button className="primary" onClick={apply}>Заменить описание и число персонажей</button>
       <input placeholder="Название сцены" value={title} onChange={e=>setTitle(e.target.value)}/>
-      <button disabled={!title.trim()} onClick={()=>record({sceneLibrary:[{title:title.trim(),rows,setting},...scenes.filter(x=>x.title!==title.trim())]})}>{scenes.some(x=>x.title===title.trim())?"Обновить сцену":"Сохранить сцену"}</button>
-      {scenes.map(x=><div className="inline" key={x.title}><button onClick={()=>{setRows(x.rows);setTitle(x.title);setSetting(x.setting)}}>{x.title}</button><button onClick={()=>record({sceneLibrary:scenes.filter(a=>a!==x)})}>Удалить</button></div>)}
+      <button disabled={!title.trim()} onClick={()=>record({sceneLibrary:[{title:title.trim(),rows,setting,layout,strength},...scenes.filter(x=>x.title!==title.trim())]})}>{scenes.some(x=>x.title===title.trim())?"Обновить сцену":"Сохранить сцену"}</button>
+      {scenes.map(x=><div className="inline" key={x.title}><button onClick={()=>{setRows(x.rows);setTitle(x.title);setSetting(x.setting);setLayout(x.layout||"auto");setStrength(x.strength||0.85)}}>{x.title}</button><button onClick={()=>record({sceneLibrary:scenes.filter(a=>a!==x)})}>Удалить</button></div>)}
       {!!actors.length&&<details><summary>Мои облики</summary>{actors.map(a=><button key={a.name} onClick={()=>record({sceneActors:actors.filter(x=>x!==a)})}>Удалить · {a.name}</button>)}</details>}
     </div>
   </details>
@@ -1133,6 +1177,125 @@ function conflictTags(value,negative){
   }
   return [...result];
 }
+function FrameRating({studio,id}){
+  const [score,reason]=studio.snapshot.feedback?.scores?.[id]||[studio.book.ratings?.[id]||0,""];
+  function rate(n,why=""){
+    studio.send("rate_image",[id,n,why]);
+    if(studio.book.ratings?.[id]){
+      const ratings={...studio.book.ratings};
+      delete ratings[id];studio.record({ratings});
+    }
+  }
+  return <div className="inline feedback-row">
+    <button title="Удачный кадр · 5 звёзд" aria-pressed={score===5} onClick={()=>rate(score===5?0:5)}>👍</button>
+    <button title="Неудачный кадр · 1 звезда" aria-pressed={score===1} onClick={()=>rate(score===1?0:1)}>👎</button>
+    {[1,2,3,4,5].map(n=><button key={n} aria-label={n+" из 5"} aria-pressed={n<=score} onClick={()=>rate(n===score?0:n)}>{n<=score?"★":"☆"}</button>)}
+    {score>0&&score<4&&<select aria-label="Что улучшить" value={reason} onChange={e=>rate(score,e.target.value)}><option value="">Что улучшить?</option>{["Анатомия","Лицо","Кисти","Стиль","Композиция","Артефакты","Соответствие описанию"].map(x=><option key={x}>{x}</option>)}</select>}
+  </div>
+}
+
+function SharedScenes({studio,entry}){
+  const scenes=studio.book.sceneLibrary||[];
+  const cards=entry?.cast?.members?.length?entry.cast.members:studio.snapshot.characters.filter(c=>c.name===entry?.character);
+  function fromChat(){
+    const rows=cards.slice(0,6).map(({name,visual})=>({name,visual}));
+    studio.openScene({title:entry.title||"Диалог "+entry.slot,setting:entry.scene||entry.history.at(-1)?.content||entry.context,rows:rows.length?rows:[{}]});
+  }
+  return <details className="lora-picker"><summary>Библиотека сцен · {scenes.length}</summary><div className="flow">
+    {entry&&<button onClick={fromChat}>Из чата в конструктор · до 6 героев</button>}
+    {!scenes.length&&<small>Именованные сцены из конструктора появятся здесь. Библиотеки обычного и взрослого режимов разделены.</small>}
+    {scenes.map(scene=><div className="scene-link" key={scene.title}>
+      <strong>{scene.title}</strong><small>{scene.rows.map(r=>r.name).filter(Boolean).join(" · ")||scene.setting.slice(0,80)}</small>
+      <div className="inline"><button onClick={()=>studio.openScene(scene)}>В конструктор</button>
+      {entry&&<button disabled={entry.busy} onClick={()=>studio.chat(entry.slot,"scene",[scene.setting,...scene.rows.map(r=>[r.name,r.position,r.visual,r.action].filter(Boolean).join(" · "))].join("\n").slice(0,4000))}>Заменить состояние сцены</button>}</div>
+    </div>)}
+  </div></details>
+}
+
+function ResourcePanel({studio}){
+  const {snapshot:d,send}=studio,h=d.hardware||{};
+  const free=h.ramTotal-h.ram;
+  const pixels=d.fields.width*d.fields.height*d.fields.batch_size*d.fields.hires**2;
+  return <details className="lora-picker"><summary>Ресурсы · {(pixels/1e6).toFixed(2)} Мп на пакет</summary><div className="flow">
+    <Resources stats={h}/>
+    {Number.isFinite(free)&&<small>Свободно RAM по последнему замеру · {free.toFixed(1)} ГиБ{free<2?" · закройте лишние программы перед запуском модели":""}</small>}
+    {(pixels>1400000||d.fields.batch_count>1)&&<button onClick={()=>{for(const key of ["batch_count","batch_size","hires"])studio.field(key,1)}}>Один кадр без второго прохода</button>}
+    <div className="inline"><button onClick={()=>send("measure")}>Обновить замер</button><button disabled={d.generationBusy} onClick={()=>send("release_vram")}>Выгрузить модели ComfyUI</button></div>
+  </div></details>
+}
+
+function StoryControls({entry,slot,chat}){
+  const story=entry.cast?.story;
+  if(!story)return null;
+  const save=(k,v)=>chat(slot,"story",[k,v]);
+  return <details className="lora-picker"><summary>Мир и поведение персонажей</summary>
+    <fieldset className="story-settings" disabled={entry.busy}>
+      {Object.entries({world:"Мир · правила, время и локации",goal:"Цели и мотивация",voice:"Манера речи и привычки"}).map(([k,label])=><label key={k}>{label}<textarea key={slot+k+story[k]} rows={k==="world"?4:2} maxLength={{world:1800,goal:500,voice:400}[k]} defaultValue={story[k]} onBlur={e=>{if(e.target.value!==story[k])save(k,e.target.value)}}/></label>)}
+      <Select label="Повествование" value={story.perspective} options={[["Как в диалоге","auto"],["От первого лица","first"],["От третьего лица","third"]]} onChange={v=>save("perspective",v)}/>
+      {Object.entries({initiative:["Инициативность","Реагирует","Предлагает действия","Ведёт сюжет"],emotion:["Эмоции","Сдержанные","Естественные","Выразительные"],pace:["Темп","Медленный","Умеренный","Быстрый"]}).map(([k,[label,...names]])=><Select key={k} label={label} value={story[k]} options={names.map((n,i)=>[n,i*50])} onChange={v=>save(k,Number(v))}/>)}
+      <Toggle label="Завершать оборванные ответы" checked={story.continuation} onChange={v=>save("continuation",v)}/>
+      <small>До одного дополнительного запроса при достижении лимита. Собственный лимит токенов имеет приоритет.</small>
+    </fieldset></details>
+}
+
+function FrameCheck({data,field,pinned}){
+  const [backup,setBackup]=useState(null);
+  const {positive,negative}=data.fields;
+  const tags=positive.split(",").map(t=>t.trim()).filter(Boolean);
+  const keys=tags.map(normalTag), warnings=[];
+  const excluded=new Set(negative.split(",").map(normalTag));
+  const overlap=keys.filter(k=>excluded.has(k));
+  if(overlap.length)warnings.push("Также исключено: "+overlap.join(", "));
+  const group=(keys.includes("1girl")&&keys.includes("1boy"))||keys.some(k=>groupCounts.has(k)||/^(two adult women|two adult men|two people|couple|group|multiple girls|multiple boys|[2-9](girls|boys))$/.test(k));
+  const poses=["standing","sitting","kneeling","squatting","lying","on all fours"];
+  const selected=poses.filter(k=>keys.includes(k));
+  if(selected.length>1&&!group)warnings.push("Разные позы одного персонажа: "+selected.join(", "));
+  if(group&&keys.includes("solo"))warnings.push("Одновременно выбраны группа и solo.");
+  if(keys.includes("full body")&&keys.some(k=>["close-up","extreme close-up","face focus"].includes(k)))warnings.push("Крупный план конфликтует с полным ростом.");
+  if(tags.length>35)warnings.push("Длинный запрос. Проверьте приоритет второстепенных деталей.");
+  const enabled=[...data.loras.filter(l=>l.enabled),...data.autoMatches.map(m=>m.lora)];
+  const themes=new Map();
+  for(const lora of enabled){
+    const rule=data.loraCatalog.find(r=>r.name===lora.name);
+    if(!rule?.compatible)warnings.push((rule?"Проверьте совместимость LoRA: ":"LoRA не найдена: ")+lora.name);
+    if(rule?.topic&&rule.topic!=="other"){
+      const list=themes.get(rule.topic)||[];
+      list.push(lora.name);themes.set(rule.topic,list);
+    }
+  }
+  for(const [type,names] of themes)if(names.length>1&&!(group&&type==="character"))warnings.push("LoRA одной категории: "+names.join(" · "));
+  if(enabled.reduce((n,x)=>n+Math.abs(x.strength_model||0),0)>2.2)warnings.push("Высокая суммарная сила LoRA. При искажениях попробуйте снизить её.");
+  for(const [name,mode] of Object.entries(data.embeddingSelection||{})){
+    if(mode==="off")continue;
+    const info=data.embeddingInfo?.[name]||"нет файла";
+    if(/несовместим|нет файла|только один/.test(info))warnings.push(name+" · "+info);
+    if(mode==="positive"&&/(^|[_-])neg(ative)?([_-]|$)/i.test(name)||mode==="negative"&&/(^|[_-])pos(itive)?([_-]|$)/i.test(name))warnings.push("Проверьте знак Embedding: "+name);
+  }
+  const rank=t=>{
+    const k=normalTag(t);
+    if(/^(score |rating |source |masterpiece|best quality|high quality|amazing quality|very aesthetic|absurdres)/.test(k))return 0;
+    if(pinned.includes(t)||/^(solo|adult|[1-9](girls?|boys?)|two people)/.test(k)||groupCounts.has(k))return 1;
+    if(/ (hair|eyes|dress|shirt|suit)$/.test(k))return 2;
+    if(poses.includes(k))return 3;
+    if(/^(from |close-up|full body|wide shot|portrait)/.test(k))return 5;
+    if(/lighting$|^(sunset|night|bedroom|outdoors|indoors|sky|forest)$/.test(k))return 6;
+    return 4;
+  };
+  const structured=/[;\n]|\b(BREAK|AND)\b|[<>\[\]]|\([^)]*,/u.test(positive)||/\.(?:\s|$)/.test(positive)||group||/anima\b/i.test(data.checkpointProfile||"");
+  const unique=tags.filter((t,i)=>tags.indexOf(t)===i);
+  const next=structured?positive:unique.sort((a,b)=>rank(a)-rank(b)).join(", ");
+  const apply=value=>{setBackup(prev=>prev??positive);field("positive",value)};
+  if(!tags.length&&!warnings.length&&!backup)return null;
+  return <details className="lora-picker"><summary>Проверка кадра · {warnings.length?"Замечания · "+warnings.length:tags.length+" тегов"}</summary>
+    <div className="flow">
+      {warnings.map((w,i)=><small key={i}>{w}</small>)}
+      {!group&&selected.length>1&&<button disabled={pinned.some(t=>selected.includes(normalTag(t)))} onClick={()=>apply(tags.filter((t,i)=>!poses.includes(keys[i])||i===keys.findLastIndex(k=>poses.includes(k))).join(", "))}>Оставить последнюю позу</button>}
+      {structured?<small>Порядок сохранён для связного текста, групп и сложного синтаксиса.</small>:next!==positive?<><small>Предпросмотр · точных повторов {tags.length-unique.length}</small><small>{next}</small><button onClick={()=>apply(next)}>Применить порядок и убрать повторы</button></>:<small>Точных повторов нет.</small>}
+      {backup&&<button onClick={()=>{field("positive",backup);setBackup(null)}}>Вернуть исходный промпт</button>}
+    </div>
+  </details>
+}
+
 function Generation({ studio, goTo }) {
   const data = studio.snapshot;
   const suggestionIndex=React.useMemo(()=>{
@@ -1193,11 +1356,15 @@ function Generation({ studio, goTo }) {
   }, [data.preview,data.live, studio.bridge]);
   const preset = data.personalProfile?.steps ? data.personalProfile : data.generationPreset;
   const sceneText = data.fields.description + " " + data.fields.positive;
-  const wideScene = /панорам|горизонтальн|широкий план|landscape|wide shot|widescreen/i.test(sceneText);
-  const side = Math.round(Math.sqrt(preset.width*preset.height)/64)*64;
-  const suggested = /квадратн|square format/i.test(sceneText) ? side+" × "+side :
-    wideScene ? Math.max(preset.width,preset.height)+" × "+Math.min(preset.width,preset.height) : preset.width+" × "+preset.height;
-  const recommendedSize = data.resolutions.includes(suggested) ? suggested : preset.width+" × "+preset.height;
+  const wideScene=/панорам|горизонтальн|широкий план|landscape|wide shot|widescreen/i.test(sceneText);
+  const square=/квадратн|square format/i.test(sceneText);
+  const tall=/вертикальн|portrait orientation/i.test(sceneText);
+  const multiple=/групп|трое|четверо|group shot|group photo|(?:three|four|five|six) (?:people|women|men)/i.test(sceneText);
+  const horizontal=/лежи[тм]|лежат|lying down|on back|on stomach|side by side|рядом друг с другом/i.test(sceneText);
+  const portrait=/во весь рост|в полный рост|full body|standing|портрет|portrait/i.test(sceneText);
+  const baseSize=preset.width+" × "+preset.height;
+  const suggested=square?"1024 × 1024":tall?"832 × 1216":wideScene?"1344 × 768":multiple||horizontal?"1216 × 832":portrait?"832 × 1216":baseSize;
+  const recommendedSize=data.resolutions.includes(suggested)&&preset.width*preset.height>=900000?suggested:baseSize;
   const size = data.fields.width + " × " + data.fields.height;
   return <>
     <header className="page-title generation-title"><div><h1>Генерация</h1><p>{data.fields.checkpoint ? data.checkpointProfile : "Выбери модель изображения"}</p></div><div className="inline">
@@ -1230,6 +1397,7 @@ function Generation({ studio, goTo }) {
         {data.hardware?.vramTotal>0 && (data.fields.width*data.fields.height*data.fields.batch_size*data.fields.hires**2>1350000&&data.hardware.vramTotal<10000 || data.hardware.vramTotal-data.hardware.vram<800)&&<small>Возможна нехватка VRAM. Выбери «Экономия» или один кадр без второго прохода.</small>}
         {data.architecture&&<small title="Грубая оценка для загрузки всех весов на GPU с запасом на рабочие буферы. Выгрузка в RAM, VAE и дополнительные сети меняют расход.">По заголовку · {data.architecture} · ориентир VRAM ≈ {(data.weightGiB+1+1.5*data.fields.width*data.fields.height*data.fields.batch_size*data.fields.hires**2/1048576).toFixed(1)} ГиБ</small>}
         <SceneBuilder key={"scene-"+String(data.adult)+data.explicit} studio={studio} pinTags={pinTags}/>
+        <ResourcePanel studio={studio}/>
         <CreativeTools studio={studio} pinTags={pinTags}/>
         <LoraPicker studio={studio} data={data} send={send} bridge={studio.bridge} />
         {(data.autoMatches.length>0 || data.loras.some(l=>l.enabled)) && data.loraScale>0 &&
@@ -1261,6 +1429,15 @@ function Generation({ studio, goTo }) {
         {!!conflicts.length&&<div className="inline">Проверьте сочетание {conflicts.map(tag=><mark key={tag}>{tag}</mark>)}</div>}
         {data.negativeAuto&&<div className="negative-auto"><strong>Негативный промпт · авто</strong><div>{data.negativeAuto}</div></div>}
         <PromptInput clear={<button className="quiet" disabled={!data.fields.negative} onClick={()=>field("negative","")}>Очистить негативный</button>} index={suggestionIndex} label={data.negativeAuto?"Дополнительные исключения":"Негативный промпт"} placeholder="Что ещё исключить из кадра" value={data.fields.negative} onChange={(v) => field("negative", v)} rows={2} />
+        {data.feedback?.count>0&&<details className="lora-picker"><summary>Ваши оценки модели · {data.feedback.count}</summary><div className="flow">
+          {data.feedback.best?<small>Частая комбинация среди оценок 4–5 ★ ({data.feedback.best[1]} кадров) · {data.feedback.best[0][0]} шагов · CFG {data.feedback.best[0][1]} · {data.feedback.best[0].slice(2).join(" / ")}</small>:<small>Подсказка появится после пяти оценок модели и трёх удачных кадров с одинаковыми настройками.</small>}
+          {data.feedback.best&&<button onClick={()=>["steps","cfg","sampler","scheduler"].forEach((key,i)=>{const v=data.feedback.best[0][i];if(v)field(key,v)})}>Применить шаги, CFG и сэмплер</button>}
+          {data.feedback.sizes?.map(([size,n])=><button key={size} disabled={!data.resolutions.includes(size)} onClick={()=>field("resolution",size)}>{size} · {n} удачных кадров</button>)}
+          {data.feedback.bundles?.map(([combo,n],i)=><small key={i}>LoRA · {n} удачных кадров · {combo.map(([name,v])=>name+" × "+v).join(" + ")}</small>)}
+          {data.feedback.reasons.map(([name,count])=><small key={name}>{name} · {count}</small>)}
+        </div></details>}
+        {data.fields.region_grid&&<div className="inline"><strong>Активна карта областей</strong><button onClick={()=>field("region_grid","")}>Снять разметку</button></div>}
+        <FrameCheck key={"check-"+data.fields.checkpoint} data={data} field={field} pinned={pinned}/>
         <details className="lora-picker"><summary>Закрепить и упорядочить теги · {pinned.length}</summary>
           <small>Нажмите для закрепления, перетащите для сортировки. Shift + колесо меняет вес.</small>
           <div className="ordered-tags">{data.fields.positive.split(",").map((part,i)=>{
@@ -1326,6 +1503,7 @@ function Generation({ studio, goTo }) {
       <div className="inline preview-actions">
 
 
+        {data.preview&&!data.live&&/^[a-f0-9]{32}\.png$/i.test(data.preview)&&<FrameRating studio={studio} id={data.preview.slice(0,-4)}/>}
         {data.preview&&<>
         <button disabled={!data.preview} onClick={() => send("regenerate")}>Повторить</button>
         {data.canReuseSeed && <button title="Один кадр с текущим промптом, настройками и seed результата" onClick={() => send("same_seed_variant")}>Тот же seed</button>}
@@ -1410,6 +1588,9 @@ function Roleplay({ studio, goTo }) {
           {entry.recap&&<p>{entry.recap}</p>}
           {entry.history.slice(-20).map((turn,i)=>turn.role==="assistant"&&<p key={i}>№ {entry.count-Math.min(entry.history.length,20)+i+1} · {turn.content.slice(0,110)}</p>)}
         </details>
+        <SharedScenes studio={studio} entry={entry}/>
+        <Select label="Текст диалога" value={studio.book.readingSize||16} options={[14,16,18,20,22].map(n=>[n+" px",n])} onChange={v=>studio.record({readingSize:Number(v)})}/>
+        <StoryControls key={slot} entry={entry} slot={slot} chat={chat}/>
         <Select label="Длина ответа" value={Number(entry.replyLength)?"custom":entry.replyLength} options={[["Короткий · 1–2 абзаца","short"],["Обычный · 3–5","normal"],["Подробный · 4–7","detailed"],["Литературный · 8–12","story"],["Свой лимит токенов","custom"]]} onChange={v=>chat(slot,"length",v==="custom"?"2048":v)}/>
         {Number(entry.replyLength)>0&&<label>До 6144 токенов<input key={slot+":"+entry.replyLength} type="number" min="128" max="6144" defaultValue={entry.replyLength} onBlur={e=>chat(slot,"length",String(Math.max(128,Math.min(6144,Math.round(Number(e.target.value)||2048)))))}/></label>}
         <details className="lora-picker"><summary>Долговременная память · {entry.count} сообщений</summary>
@@ -1429,7 +1610,7 @@ function Roleplay({ studio, goTo }) {
         <div className="preview-heading"><h2>{entry.title || "Чат " + slot}</h2><span>{entry.status}</span></div>
         <input type="search" placeholder="Поиск в загруженных репликах" value={search} onChange={(e) => setSearch(e.target.value)} />
         {entry.count > entry.history.length && <button onClick={() => { previousHeight.current = box.current.scrollHeight; chat(slot, "older"); }}>Загрузить предыдущие · {entry.count - entry.history.length}</button>}
-        <div ref={box} className="history" aria-live="polite">
+        <div ref={box} style={{"--reading-size":(studio.book.readingSize||16)+"px"}} className="history" aria-live="polite">
           {entry.history.map((turn, i) => {
             const index = entry.count - entry.history.length + i;
             if (!turn.content.toLowerCase().includes(search.toLowerCase())) return null;
@@ -1596,7 +1777,7 @@ function Gallery({ studio, goTo }) {
       <div className="inline"><Toggle label="Сетка" checked={grid} onChange={setGrid} />
         {timed.length > 0 && <span className="muted">{timed.length} с замером · в среднем на пакет {(timed.reduce((sum,row) => sum + row.seconds,0)/timed.length).toFixed(1)} с</span>}</div>
       {data.restoreWarning&&<p role="alert">{data.restoreWarning}</p>}
-      {current&&<div className="inline">Оценка {[1,2,3,4,5].map(n=><button key={n} aria-label={n+" из 5"} aria-pressed={n<=(studio.book.ratings?.[current.id]||0)} onClick={()=>studio.record({ratings:{...studio.book.ratings,[current.id]:n}})}>★</button>)}</div>}
+      {current?.hasImage&&<FrameRating studio={studio} id={current.id}/>}
       {cleaning && <div className="gallery-cleanup inline">
         <strong aria-live="polite">Выбрано: {markedRows.length}</strong>
         <button disabled={!data.gallery.some(row=>!row.favorite)} onClick={()=>setMarked(new Set(data.gallery.filter(row=>!row.favorite).map(row=>row.id)))}>Выбрать все видимые без ★</button>
@@ -1608,7 +1789,7 @@ function Gallery({ studio, goTo }) {
           onClick={() => cleaning ? toggleMarked(row.id) : setSelected(row.id)} onDoubleClick={cleaning ? undefined : () => send("gallery_action", ["open", row.id])}>
           {grid && row.hasImage && <Thumbnail id={row.id} bridge={studio.bridge} />}
           {grid && <small>Seed {row.seed} {row.seconds && " · " + row.seconds + " с"}</small>}
-          <strong>{cleaning && (marked.has(row.id) ? "☑ " : "☐ ")}{studio.book.ratings?.[row.id] ? studio.book.ratings[row.id]+"★ " : ""}{row.favorite ? "★ " : ""}{row.checkpoint}</strong><span>{row.date} · {row.state}</span>
+          <strong>{cleaning && (marked.has(row.id) ? "☑ " : "☐ ")}{(data.feedback?.scores?.[row.id]?.[0]||studio.book.ratings?.[row.id]) ? (data.feedback?.scores?.[row.id]?.[0]||studio.book.ratings?.[row.id])+"★ " : ""}{row.favorite ? "★ " : ""}{row.checkpoint}</strong><span>{row.date} · {row.state}</span>
         </button>)}
       </div> : <p className="muted">Изображения появятся здесь после генерации</p>}
       {!cleaning && <div className="inline">
@@ -1637,6 +1818,7 @@ function Gallery({ studio, goTo }) {
 
 function Editor({ studio, goTo }) {
   const [strength,setStrength]=useState("auto");
+  const [cropDetail,setCropDetail]=useState(false);
   const [control,setControl] = useState("");
   const { snapshot: data, send, field } = studio;
   const item = data.editor;
@@ -1646,8 +1828,10 @@ function Editor({ studio, goTo }) {
       <section className="panel flow">
         <h2>Исходник и маска</h2>
         <Pose studio={studio}/>
+        <Toggle label="Увеличить только выделенную деталь" checked={cropDetail} onChange={setCropDetail}/>
+        {cropDetail&&<small>Выделите одно лицо или кисть. Небольшая область обрабатывается отдельно на 512 или 768 пикселях и возвращается в исходный кадр. Для большой маски используется обычная коррекция.</small>}
         <Select label="Сила локальной коррекции" value={strength} onChange={setStrength} options={[["Авто · по области","auto"],["Мягкая · 0,25","soft"],["Средняя · 0,40","medium"],["Сильная · 0,55","strong"]]}/>
-        <div className="inline">{[["face","Лица"],["hands","Кисти"],["both","Лица и кисти"],["manual","По маске"]].map(([mode,label])=><button key={mode} disabled={!item.source||data.generationBusy||(mode==="manual"&&!item.mask)} onClick={()=>send("detail",[mode,strength])}>Исправить · {label}</button>)}</div>
+        <div className="inline">{[["face","Лица"],["hands","Кисти"],["both","Лица и кисти"],["manual","По маске"]].map(([mode,label])=><button key={mode} disabled={!item.source||data.generationBusy||(mode==="manual"&&!item.mask)} onClick={()=>send("detail",[mode,strength,cropDetail])}>Исправить · {label}</button>)}</div>
         <small>Один проход до 18 шагов с текущим промптом. Авто использует 0,30 для лиц, 0,48 для кистей и 0,40 для остальных областей. Если детектор пропустил деталь, нарисуйте маску и выберите «По маске». Сильная коррекция может изменить черты лица.</small>
         <button disabled={!item.source||!data.ipReady} onClick={()=>{send("ipadapter");goTo("generation")}}>IP-Adapter · портрет SDXL</button>
         <small>{data.ipReady?"Выберите крупный портрет по центру. Сила 0,65. Повышает расход VRAM.":"Включается в настройках IP-Adapter после перезапуска ComfyUI."}</small>
@@ -2032,6 +2216,12 @@ function QueueStatus({data,send}){
 
 function App() {
   const studio=useStudio();
+  const transfer=useRef(null);
+  studio.transfer=transfer;
+  studio.openScene=scene=>{
+    transfer.current={...scene,adult:studio.snapshot.adult};
+    goTo("generation");
+  };
   const data=studio.snapshot;
   const view=data?.page || "generation";
   const {compact,accent,still,focus}=studio.layout;
@@ -2143,6 +2333,8 @@ function App() {
       <div key={view} className={"content route"+(view==="generation"?" generation-layout":view==="roleplay"?" chat-layout":"")}>
         {view==="home"&&<section className="panel flow">
           <h2>Продолжить работу</h2><div className="inline"><button className="primary" onClick={()=>goTo("generation")}>Новый кадр</button><button onClick={()=>goTo("project")}>Шаблоны · {data.characters.length} персонажей</button></div>
+          <SharedScenes studio={studio}/>
+          <ResourcePanel studio={studio}/>
           {!!data.archives.length&&<strong>Недавние архивы проектов</strong>}
           {data.archives.map((name,i)=><button key={i} onClick={()=>studio.send("archive_folder",i)}>{name} · Открыть папку</button>)}
           {data.series.slice(-3).map((scene,i)=><button key={i} onClick={()=>goTo("project")}>{scene.slice(0,120)}</button>)}

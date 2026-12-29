@@ -502,6 +502,8 @@ class StudioBridge(QObject):
         catalog = choices(window.nodes, "LoraLoader", "lora_name")
         if catalog != [rule.name for rule in window.lora_rules]:
             window.refresh_lora_rules()
+        from services.lora_matching import topic_for
+
         chats = [
             {
                 "slot": chat.slot,
@@ -547,8 +549,13 @@ class StudioBridge(QObject):
             }
             for chat in window.roleplay.chats
         ]
+        feedback_key = (window.library, fields["checkpoint"], window.gallery.count())
+        if getattr(self, "feedback_key", None) != feedback_key:
+            self.feedback = window.library.feedback(fields["checkpoint"])
+            self.feedback_key = feedback_key
         return json.dumps(
             {
+                "feedback": self.feedback,
                 "version": VERSION,
                 "page": self.page,
                 "setupRevision": self.setup_revision,
@@ -666,6 +673,7 @@ class StudioBridge(QObject):
                     {
                         "name": rule.name,
                         "label": rule.display_name(),
+                        "topic": topic_for(rule),
                         "coverVersion": self.cover_versions.get(rule.name, 0),
                         "family": rule.family,
                         "source": rule.source,
@@ -843,7 +851,7 @@ class StudioBridge(QObject):
         if window.result and not window.live_frame:
             window.enqueue(edit=("upscale", window.result, None, window.upscale.currentText()))
 
-    async def detail(self, source, mode="both", strength="auto"):
+    async def detail(self, source, mode="both", strength="auto", crop=False):
         import subprocess
         from uuid import uuid4
 
@@ -905,7 +913,7 @@ class StudioBridge(QObject):
                     "height": height,
                 }
             )
-            w.enqueue(settings, ("detail", source, mask, ""))
+            w.enqueue(settings, ("detail", source, mask, "crop" if crop else ""))
             self.page = "generation"
         except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
             w.error(exc)
@@ -994,6 +1002,10 @@ class StudioBridge(QObject):
                 self.lora(*json.loads(raw))
             elif action == "auto_lora":
                 self.window.set_auto_lora(bool(json.loads(raw)))
+            elif action == "rate_image":
+                key, score, reason = json.loads(raw)
+                self.window.library.rate(key, score, reason)
+                self.feedback_key = None
             elif action == "detail" and self.window.source:
                 args = json.loads(raw) or "both"
                 self.window.spawn(
@@ -1401,17 +1413,25 @@ class StudioBridge(QObject):
             chat.submit()
         elif action == "save":
             chat.save_context()
+        elif action == "story" and chat.send.isEnabled():
+            from services.chat_json import Story
+
+            cast = chat.cast()
+            key, setting = value
+            if key in Story.model_fields:
+                cast.story = Story.model_validate({**cast.story.model_dump(), key: setting})
+                chat.save_cast(cast)
         elif action == "group" and chat.send.isEnabled():
             cards = [c for c in self.window.project.characters if c.name in value]
             if len(cards) < 2:
                 raise ValueError("Выберите хотя бы двух персонажей.")
-            cast = Cast(members=cards)
+            cast = Cast(members=cards, story=chat.cast().story)
             chat.save_cast(cast)
             self.window.layout_settings.remove(chat.character_key)
         elif action in {"speaker", "private", "leaveGroup"} and chat.send.isEnabled():
             cast = chat.cast()
             if action == "leaveGroup":
-                cast = Cast()
+                cast = Cast(story=cast.story)
             elif action == "speaker" and value in ["", *(c.name for c in cast.members)]:
                 cast.speaker = value
             elif action == "private" and cast.current():
@@ -1422,7 +1442,7 @@ class StudioBridge(QObject):
                 self.window.use_character(chat, value)
             else:
                 self.window.layout_settings.remove(chat.character_key)
-            chat.save_cast(Cast())
+            chat.save_cast(Cast(story=chat.cast().story))
         elif action == "series":
             self.window.series_from_chat(chat)
         elif action == "chatCpu" and chat.send.isEnabled():
