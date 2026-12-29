@@ -8,6 +8,24 @@
 
 [Инструкция по установке](docs/INSTALL.ru.md) · [Модели и папки](MODELS.md) · [Вариант сборки с движками](docs/BUILD-FULL.md) · [Релизы](https://github.com/S0Luten/AI_Soft_Dev/releases)
 
+## Hydra для ролевого чата на русском
+
+[Скачать Hydra RP RU 12B · Q4_K_M · 7,48 ГБ](https://huggingface.co/limloop/MN-12B-Hydra-RP-RU-GGUF/resolve/7a11c680fccfda789be8201e41e5d2ed6c3c95e8/MN-12B-Hydra-RP-RU.Q4_K_M.gguf) · [Страница модели](https://huggingface.co/limloop/MN-12B-Hydra-RP-RU-GGUF)
+
+Для работы через llama.cpp сохраните файл в `models/gguf` рядом с папкой `engines`. Можно переименовать его в `hydra-rp-ru.gguf`. Перезапустите Studio и выберите Hydra в списке текстовых моделей ролевого чата. Ollama для этого способа не нужна.
+
+**Скачивание через PowerShell** с докачкой и проверкой SHA-256. Откройте PowerShell в папке с `LocalAIStudio.exe` и выполните блок целиком.
+
+```powershell
+$dir = New-Item -ItemType Directory -Force -Path './models/gguf'
+$file = Join-Path $dir.FullName 'hydra-rp-ru.gguf'
+if (Test-Path -LiteralPath $file) { throw "Already installed: $file" }
+curl.exe -fL -C - -o "$file.part" 'https://huggingface.co/limloop/MN-12B-Hydra-RP-RU-GGUF/resolve/7a11c680fccfda789be8201e41e5d2ed6c3c95e8/MN-12B-Hydra-RP-RU.Q4_K_M.gguf'
+if ($LASTEXITCODE) { throw 'Download interrupted. Run again to resume.' }
+if ((Get-FileHash -LiteralPath "$file.part" -Algorithm SHA256).Hash -ne '5170aee1ad06c0b4005b0cc796eca5e2f405d68a8a80631b8cac9cdb70056a3d') { throw 'SHA-256 mismatch' }
+Move-Item -LiteralPath "$file.part" -Destination $file
+```
+
 ## Запуск
 
 Установите `LocalAIStudio_Setup_v1.0.0_x64.exe` в папку, доступную на запись, и откройте приложение через «Пуск». Целевые ОС — Windows 10/11 x64. Для SDXL на NVIDIA с 8 ГБ VRAM используйте один кадр за раз. React-интерфейс работает в локальном окне Studio. Кнопка темы находится в боковой панели.

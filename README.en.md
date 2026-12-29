@@ -4,6 +4,26 @@
 
 The standard setup installs the app and creates folders for optional engines and models. For the optional offline bundle, keep Setup.exe and every .bin part together. Run Setup.exe, place full image checkpoints in models/checkpoints and standalone Chat/Instruct GGUF files in models/gguf. Use the first-run panel to refresh models or restart the app. ComfyUI with embedded Python and llama.cpp are bundled in Full only. Weights and GPU drivers are not included. See [build instructions](docs/BUILD-FULL.md).
 
+## Hydra for Russian roleplay
+
+[Download Hydra RP RU 12B · Q4_K_M · 7.48 GB](https://huggingface.co/limloop/MN-12B-Hydra-RP-RU-GGUF/resolve/7a11c680fccfda789be8201e41e5d2ed6c3c95e8/MN-12B-Hydra-RP-RU.Q4_K_M.gguf) · [Model page](https://huggingface.co/limloop/MN-12B-Hydra-RP-RU-GGUF)
+
+With llama.cpp installed, save the file under `models/gguf` in the application folder. Restart Studio and select Hydra in the roleplay chat model list. Ollama is optional.
+
+To download with resume support and SHA-256 verification, run this PowerShell block from the folder containing `LocalAIStudio.exe`.
+
+```powershell
+$dir = New-Item -ItemType Directory -Force -Path './models/gguf'
+$file = Join-Path $dir.FullName 'hydra-rp-ru.gguf'
+if (Test-Path -LiteralPath $file) { throw "Already installed: $file" }
+curl.exe -fL -C - -o "$file.part" 'https://huggingface.co/limloop/MN-12B-Hydra-RP-RU-GGUF/resolve/7a11c680fccfda789be8201e41e5d2ed6c3c95e8/MN-12B-Hydra-RP-RU.Q4_K_M.gguf'
+if ($LASTEXITCODE) { throw 'Download interrupted. Run again to resume.' }
+if ((Get-FileHash -LiteralPath "$file.part" -Algorithm SHA256).Hash -ne '5170aee1ad06c0b4005b0cc796eca5e2f405d68a8a80631b8cac9cdb70056a3d') { throw 'SHA-256 mismatch' }
+Move-Item -LiteralPath "$file.part" -Destination $file
+```
+
+## Overview
+
 Sad0Loje SoftDev is a native Windows app for SDXL through a local ComfyUI instance. Use English or Russian descriptions with Ollama or edit prompts directly. The app supports chained LoRAs, sequential batches, PNG metadata, SQLite history, img2img, inpainting and model-based upscaling.
 
 ## Run
