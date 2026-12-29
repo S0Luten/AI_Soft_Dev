@@ -128,9 +128,9 @@ def workflow(settings: Generation, seed: int, nodes: dict, edit: Edit | None = N
                 negative=negative,
                 control_net=control,
                 image=image,
-                strength=0.8,
+                strength=settings.control_strength,
                 start_percent=0.0,
-                end_percent=1.0,
+                end_percent=settings.control_end,
             )
             negative = [positive[0], 1]
         if edit and edit.mode == "ipadapter":

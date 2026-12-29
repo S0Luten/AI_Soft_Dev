@@ -812,8 +812,20 @@ class Window(QMainWindow, Pages, Projects):
         except (ValueError, OSError) as exc:
             self.error(exc)
 
-    def prepare_generation(self, *, skip_loras=False) -> Generation:
-        settings = self.form.settings()
+    def prepare_generation(self, *, skip_loras=False, local_prompt="") -> Generation:
+        settings = (
+            Generation.model_validate(
+                {
+                    **self.form.values(),
+                    "positive": local_prompt,
+                    "region_grid": "",
+                    "region_left": "",
+                    "region_right": "",
+                }
+            )
+            if local_prompt
+            else self.form.settings()
+        )
         if self.prompt_origin:
             checkpoint, positive = self.prompt_origin
             if positive == settings.positive and prompt_profile(checkpoint) != prompt_profile(
@@ -998,11 +1010,18 @@ class Window(QMainWindow, Pages, Projects):
                             if mode == "ipadapter"
                             else (settings.width, settings.height)
                         )
-                        from services.images import detail_patch
+                        from services.images import component_patch, detail_patch
 
                         patch = None
-                        if mode == "detail" and model == "crop" and mask:
+                        if mode == "detail" and model in {"crop", "part_crop"} and mask:
                             patch = await asyncio.to_thread(detail_patch, source, mask)
+                        if (
+                            mode == "detail"
+                            and model in {"part", "part_crop"}
+                            and mask
+                            and not patch
+                        ):
+                            patch = await asyncio.to_thread(component_patch, source, mask, size)
                         encoded = (
                             patch[0]
                             if patch

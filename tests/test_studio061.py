@@ -229,3 +229,86 @@ def test_detail_patch_keeps_background(tmp_path):
     assert out.size == (960, 720)
     assert out.getpixel((1, 1))[:3] == (0, 0, 255)
     assert out.getpixel((51, 51))[:3] == (255, 0, 0)
+
+
+def test_free_layout_and_control(nodes):
+    import pytest
+    from pydantic import ValidationError
+
+    from app.schema import Generation
+    from services.workflow import Edit, workflow
+
+    for name in ("ConditioningCombine", "ConditioningSetAreaPercentage", "ControlNetApplyAdvanced"):
+        nodes[name] = {}
+    nodes["ControlNetLoader"] = {"input": {"required": {"control_net_name": [["pose"]]}}}
+    plan = dict(
+        columns=2,
+        strength=0.8,
+        texts=["blue", "red"],
+        boxes=[
+            dict(x=0.15, y=0.1, w=0.3, h=0.7, strength=1.1),
+            dict(x=0.5, y=0.3, w=0.45, h=0.6, strength=0.75),
+        ],
+    )
+    g = Generation(
+        checkpoint="sdxl.safetensors",
+        positive="sky",
+        region_grid=json.dumps(plan),
+        control_strength=0.65,
+        control_end=0.8,
+    )
+    graph = workflow(g, 1, nodes, Edit("controlnet", "pose.png", "pose"))
+    areas = [
+        n["inputs"] for n in graph.values() if n["class_type"] == "ConditioningSetAreaPercentage"
+    ]
+    assert areas[0]["x"] == 0.15 and areas[1]["strength"] == 0.75
+    ctrl = next(n["inputs"] for n in graph.values() if n["class_type"] == "ControlNetApplyAdvanced")
+    assert ctrl["strength"] == 0.65 and ctrl["end_percent"] == 0.8
+    plan["boxes"][0]["x"] = 0.95
+    with pytest.raises(ValidationError):
+        Generation(checkpoint="sdxl.safetensors", positive="sky", region_grid=json.dumps(plan))
+
+
+def test_light_quality_check():
+    import random
+    from io import BytesIO
+
+    from PIL import Image
+
+    from services.generation import check_frame
+
+    def check(im):
+        buf = BytesIO()
+        im.save(buf, "PNG")
+        return check_frame(buf.getvalue())
+
+    assert "однотонный" in check(Image.new("RGB", (256, 256), "beige"))
+    assert "шум" in check(
+        Image.frombytes("RGB", (256, 256), random.Random(1).randbytes(256 * 256 * 3))
+    )
+    assert not check(Image.linear_gradient("L"))
+    high = Image.new("L", (256, 256), 255)
+    high.paste(0, (0, 0, 20, 20))
+    assert "белый" in check(high)
+
+
+def test_component_preserves_original(tmp_path):
+    from io import BytesIO
+
+    from PIL import Image
+
+    from services.images import component_patch, restore_detail
+
+    src = tmp_path / "base.png"
+    mask = tmp_path / "mask.png"
+    Image.new("RGB", (805, 705), "red").save(src)
+    m = Image.new("L", (805, 705))
+    m.paste(255, (30, 30, 250, 250))
+    m.save(mask)
+    _, patch = component_patch(src, mask, (400, 352))
+    buf = BytesIO()
+    Image.new("RGB", (400, 352), "green").save(buf, "PNG")
+    out = Image.open(BytesIO(restore_detail(buf.getvalue(), patch)))
+    assert out.size == (805, 705)
+    assert out.getpixel((20, 20))[:3] == (255, 0, 0)
+    assert out.getpixel((100, 100))[:3] == (0, 128, 0)

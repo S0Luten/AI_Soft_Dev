@@ -61,14 +61,34 @@ class Lora(BaseModel):
     trigger: str = Field("", max_length=240)
 
 
+class FrameBox(BaseModel):
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    w: float = Field(ge=0.05, le=1)
+    h: float = Field(ge=0.05, le=1)
+    strength: float = Field(ge=0.1, le=2)
+
+
 class RegionPlan(BaseModel):
+    boxes: list[FrameBox] | None = None
     columns: int = Field(ge=1, le=3)
     strength: float = Field(ge=0.1, le=2)
     texts: list[
         Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=800)]
     ] = Field(min_length=2, max_length=6)
 
+    def model_post_init(self, context):
+        if self.boxes is not None and (
+            len(self.boxes) != len(self.texts)
+            or any(b.x + b.w > 1.000001 or b.y + b.h > 1.000001 for b in self.boxes)
+        ):
+            raise ValueError("Проверьте границы и число областей кадра.")
+
     def areas(self):
+        if self.boxes:
+            for b, text in zip(self.boxes, self.texts, strict=True):
+                yield b.x, b.y, b.w, b.h, b.strength, text
+            return
         rows = (len(self.texts) + self.columns - 1) // self.columns
         for index, text in enumerate(self.texts):
             row, col = divmod(index, self.columns)
@@ -91,6 +111,8 @@ class Generation(BaseModel):
     batch_size: int = Field(1, ge=1, le=8)
     batch_count: int = Field(1, ge=1, le=100)
     hires: float = Field(1, ge=1, le=2)
+    control_strength: float = Field(0.8, ge=0.05, le=1.5)
+    control_end: float = Field(1.0, ge=0.1, le=1)
     region_grid: str = Field("", max_length=12000)
     region_left: str = Field("", max_length=800)
     region_right: str = Field("", max_length=800)

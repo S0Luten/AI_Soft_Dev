@@ -7,7 +7,7 @@ from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 
-from PIL import Image, ImageStat
+from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 from app.config import atomic_write
 from app.schema import Generation
@@ -21,9 +21,29 @@ from storage.library import Library
 def check_frame(data):
     with Image.open(BytesIO(data)) as frame:
         frame.load()
-        sample = frame.convert("RGB").resize((64, 64))
-        if max(ImageStat.Stat(sample).stddev) < 1.5:
+        sample = frame.resize((128, 128)).convert("RGB")
+        hist = sample.convert("L").histogram()
+        pixels = 128 * 128
+        if (
+            max(ImageStat.Stat(sample).stddev) < 1.5
+            and max(
+                ImageStat.Stat(
+                    frame.resize((64, 64), Image.Resampling.NEAREST).convert("RGB")
+                ).stddev
+            )
+            < 3
+        ):
             return "Почти однотонный кадр. Проверьте LoRA, CFG и VAE."
+        if sum(hist[:6]) > pixels * 0.945:
+            return "Почти весь кадр чёрный. Если это не задумано, проверьте VAE и экспозицию."
+        if sum(hist[-6:]) > pixels * 0.945:
+            return "Почти весь кадр белый. Возможен пересвет, проверьте CFG и VAE."
+        if min(frame.size) >= 96:
+            x, y = frame.width // 2, frame.height // 2
+            tile = frame.crop((x - 48, y - 48, x + 48, y + 48)).convert("RGB")
+            residual = ImageChops.difference(tile, tile.filter(ImageFilter.MedianFilter(3)))
+            if sum(ImageStat.Stat(residual).mean) / 3 > 42:
+                return "В центре кадра сильный пиксельный шум. Проверьте тип предсказания, VAE и сэмплер."
     return ""
 
 

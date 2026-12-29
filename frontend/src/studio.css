@@ -507,3 +507,11 @@ button.primary:hover{background:color-mix(in srgb,var(--accent) 91%,var(--text))
 .zones[open],.scene-link{display:grid;gap:8px;min-width:0;padding:8px 0}
 .scene-link strong,.scene-link small{overflow-wrap:anywhere}
 .history .bubble p{font-size:var(--reading-size,16px);line-height:1.55}
+
+.frame-map{position:relative;overflow:hidden;isolation:isolate;margin:4px auto;touch-action:none;border-radius:10px;background-color:color-mix(in srgb,currentColor 5%,transparent);background-image:linear-gradient(to right,#8794b421 1px,transparent 1px),linear-gradient(to bottom,#8794b421 1px,transparent 1px);background-size:10% 10%}
+.frame-box{box-sizing:border-box;position:absolute;display:grid;place-items:center;cursor:grab;user-select:none;touch-action:none;overflow:hidden;border:1px solid hsl(var(--hue) 65% 58%);background:hsla(var(--hue),65%,58%,.18);border-radius:7px}
+.frame-box:active{cursor:grabbing}
+.frame-box span{font-size:12px;max-width:95%;overflow:hidden;white-space:nowrap;pointer-events:none}
+.frame-box b{position:absolute;right:0;bottom:0;padding:2px 6px;cursor:nwse-resize;color:white;background:hsl(var(--hue) 50% 43%);border-radius:6px 0 0 0}
+.frame-alert{display:block;padding:7px 10px;background:#d8942424;border-inline-start:3px solid #d89424;border-radius:6px}
+.zones input[type=range],.parts textarea{width:100%}

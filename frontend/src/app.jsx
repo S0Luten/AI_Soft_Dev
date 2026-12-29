@@ -1069,18 +1069,76 @@ const styles = [
   ["Пастель","pastel colors, diffuse light, soft shading","#ffe8db","#c2beef"],
   ["Гравюра","engraving, crosshatching, detailed ink","#fee6ae","#614435"]
 ];
+function ZoneCanvas({rows,boxes,setBoxes,ratio}){
+  const [picked,select]=useState(0),drag=useRef(null),board=useRef(null);
+  const index=Math.min(picked,rows.length-1);
+  function edit(i,patch){setBoxes(boxes.map((b,j)=>j===i?{...b,...patch}:b))}
+  function move(e){
+    const g=drag.current;
+    if(!g||g.pointer!==e.pointerId)return;
+    const r=board.current.getBoundingClientRect(),dx=(e.clientX-g.x)/r.width,dy=(e.clientY-g.y)/r.height;
+    const b=g.box,clip=(v,min,max)=>Math.max(min,Math.min(max,v));
+    edit(g.i,g.resize?{w:clip(b.w+dx,.08,1-b.x),h:clip(b.h+dy,.08,1-b.y)}:{x:clip(b.x+dx,0,1-b.w),y:clip(b.y+dy,0,1-b.h)});
+  }
+  return <div className="flow">
+    <div className="inline">{rows.map((r,i)=><button key={i} aria-pressed={index===i} onClick={()=>select(i)}>{i+1} · {r.name||"Зона"}</button>)}</div>
+    <div ref={board} className="frame-map" style={{aspectRatio:ratio,width:"min(100%, "+Math.round(320*ratio)+"px)"}}>
+      {boxes.map((b,i)=><div key={i} className="frame-box" style={{left:b.x*100+"%",top:b.y*100+"%",width:b.w*100+"%",height:b.h*100+"%",zIndex:index===i?3:1,"--hue":(216+i*64)%360}}
+        onPointerDown={e=>{select(i);e.currentTarget.setPointerCapture(e.pointerId);drag.current={i,pointer:e.pointerId,x:e.clientX,y:e.clientY,resize:e.target.tagName==="B",box:b}}}
+        onPointerMove={move} onLostPointerCapture={()=>drag.current=null}>
+        <span>{i+1} · {rows[i].name||"Зона"}</span><b title="Изменить размер">↘</b></div>)}
+    </div>
+    <small>Перетащите область или потяните за угол ↘. В местах пересечения действуют обе подсказки.</small>
+    <label>Сила зоны {index+1} · {boxes[index].strength.toFixed(2)}<input type="range" min="0.1" max="1.5" step="0.05" value={boxes[index].strength} onChange={e=>edit(index,{strength:Number(e.target.value)})}/></label>
+    <button onClick={()=>setBoxes(null)}>Вернуть ровную сетку</button>
+  </div>
+}
+
+function Lighting({data,field}){
+  const source=(data.fields.description+" "+data.fields.positive).toLowerCase();
+  const options=[
+    [/неон|neon|киберпанк|cyberpunk/,"Неон","neon lighting, colored rim light"],
+    [/лун|ночь|ночн|moon|night/,"Лунный свет","moonlight, cool rim light"],
+    [/рассвет|закат|пляж|sunset|sunrise|beach/,"Золотой час","golden hour, warm backlighting"],
+    [/дожд|туман|rain|fog|mist/,"Рассеянный свет","diffused lighting, soft shadows"],
+    [/свеч|камин|candle|fireplace/,"Свечи","candlelight, warm glow"],
+    [/лес|деревья|forest|woods/,"Листва","dappled sunlight, light rays"],
+    [/комнат|спальн|интерьер|indoor|bedroom|window/,"Свет из окна","soft window light, ambient occlusion"],
+    [/портрет|portrait|face focus/,"Портрет","soft key light, catchlight"],
+    [/./,"Мягкий свет","soft lighting, subtle shadows"]
+  ];
+  const [choice,choose]=useState(""),[undo,remember]=useState(null);
+  const auto=options.find(([re])=>re.test(source))||options.at(-1);
+  const active=options.find(o=>o[1]===choice)||auto;
+  const tags=data.fields.positive.split(",").map(x=>x.trim()).filter(Boolean);
+  const known=new Set(options.flatMap(o=>o[2].split(", ")));
+  const existing=tags.filter(t=>known.has(normalTag(t)));
+  return <details className="lora-picker"><summary>Освещение · {active[1]}</summary><div className="flow">
+    <Select label="Свет в кадре" value={choice} blank={"По описанию · "+auto[1]} options={options.map(o=>o[1])} onChange={choose}/>
+    <small>{active[2]}</small>
+    {existing.length>0&&<small>В промпте уже есть свет · {existing.join(", ")}. Проверьте сочетание.</small>}
+    <button onClick={()=>{remember(data.fields.positive);field("positive",[...tags,...active[2].split(", ").filter(t=>!tags.some(v=>normalTag(v)===t))].join(", "))}}>Добавить свет</button>
+    {undo!==null&&<button onClick={()=>{field("positive",undo);remember(null)}}>Вернуть промпт до добавления</button>}
+  </div></details>
+}
+
 function SceneBuilder({studio,pinTags}){
   const {book,record,field,snapshot:d}=studio;
   const [initial]=useState(()=>studio.transfer?.current?.adult===d.adult?studio.transfer.current:null);
   useEffect(()=>{if(studio.transfer)studio.transfer.current=null},[]);
   const [rows,setRows]=useState(initial?.rows||[{},{}]),[setting,setSetting]=useState(initial?.setting||""),[title,setTitle]=useState(initial?.title||"");
   const [layout,setLayout]=useState(initial?.layout||"auto"),[strength,setStrength]=useState(initial?.strength||0.85);
+  const [custom,setBoxes]=useState(initial?.boxes||null);
   const columns=layout==="auto"?(rows.length<=3?rows.length:rows.length===4?2:3):Number(layout);
+  const boxes=custom?.length===rows.length?custom:rows.map((_,i)=>{
+    const y=Math.floor(i/columns),n=Math.ceil(rows.length/columns),width=Math.min(columns,rows.length-y*columns);
+    return {x:(i%columns)/width,y:y/n,w:1/width,h:1/n,strength};
+  });
   const texts=rows.map(r=>[r.visual,r.action].filter(Boolean).join(", ").trim());
   const ready=rows.length>1&&texts.every(t=>t&&t.length<=800);
   function regions(){
     field("region_left","");field("region_right","");
-    field("region_grid",JSON.stringify({columns,strength,texts}));
+    field("region_grid",JSON.stringify({columns,strength,texts,boxes}));
   }
   const actors=book.sceneActors||[], scenes=book.sceneLibrary||[], cards=[...actors,...d.characters];
   const update=(i,patch)=>setRows(rows.map((row,j)=>i===j?{...row,...patch}:row));
@@ -1115,9 +1173,9 @@ function SceneBuilder({studio,pinTags}){
         </select>
         {Object.entries({name:"Имя",position:"Где в кадре",visual:"Внешность и одежда",action:"Что делает и с кем"}).map(([k,label])=><input key={k} placeholder={label} aria-label={label} value={r[k]||""} onChange={e=>update(i,{[k]:e.target.value})}/>)}
         <button disabled={!r.name?.trim()||!r.visual?.trim()} onClick={()=>record({sceneActors:[{name:r.name.trim(),visual:r.visual},...actors.filter(a=>a.name!==r.name.trim())]})}>Сохранить облик</button>
-        <button disabled={rows.length===1} onClick={()=>setRows(rows.filter((_,j)=>j!==i))}>Убрать из кадра</button>
+        <button disabled={rows.length===1} onClick={()=>{setBoxes(null);setRows(rows.filter((_,j)=>j!==i))}}>Убрать из кадра</button>
       </fieldset>)}
-      <button disabled={rows.length>=6} onClick={()=>setRows([...rows,{}])}>+ Персонаж</button>
+      <button disabled={rows.length>=6} onClick={()=>{setBoxes(null);setRows([...rows,{}])}}>+ Персонаж</button>
       {new Set(positions).size<positions.length&&<small>Позиции совпадают. Уточните, кто на переднем плане.</small>}
       {rows.length>1&&/solo|close-up|крупный план|одиночный/.test(text)&&<small>Для группы проверьте одиночные теги и крупный план.</small>}
       <small>Поза и ракурс · добавить в позитивный промпт</small>
@@ -1125,16 +1183,17 @@ function SceneBuilder({studio,pinTags}){
       {recommended.length>0&&<small>По стилю и названию модели · нажмите для выбора</small>}
       {recommended.map(([file,rule])=><button key={file} disabled={file===d.fields.checkpoint} onClick={()=>field("checkpoint",file)}>{rule[2]} · {file}</button>)}
       {rows.length>1&&<details className="zones"><summary>Области кадра · {rows.length}</summary>
-        <Select label="Расположение по порядку карточек" value={layout} options={[["Автоматически","auto"],["Сверху вниз","1"],["Два столбца","2"],["Три столбца","3"]]} onChange={setLayout}/>
-        <div className="zone-map">{Array.from({length:Math.ceil(rows.length/columns)},(_,i)=><div key={i}>{rows.slice(i*columns,(i+1)*columns).map((r,j)=><span key={j} title={texts[i*columns+j]}>{r.name||"№ "+(i*columns+j+1)}</span>)}</div>)}</div>
-        <label>Сила · {strength.toFixed(2)}<input type="range" min="0.1" max="1.5" step="0.05" value={strength} onChange={e=>setStrength(Number(e.target.value))}/></label>
+        <Select label="Расположение по порядку карточек" value={layout} options={[["Автоматически","auto"],["Сверху вниз","1"],["Два столбца","2"],["Три столбца","3"]]} onChange={v=>{setLayout(v);setBoxes(null)}}/>
+        <ZoneCanvas rows={rows} boxes={boxes} setBoxes={setBoxes} ratio={d.fields.width/d.fields.height}/>
+        <label>Сила всех зон · {strength.toFixed(2)}<input type="range" min="0.1" max="1.5" step="0.05" value={strength} onChange={e=>{const n=Number(e.target.value);setStrength(n);setBoxes(boxes.map(b=>({...b,strength:n})))}}/></label>
+        {d.fields.region_grid&&<button onClick={()=>{const g=JSON.parse(d.fields.region_grid);setRows(g.texts.map(visual=>({visual})));setBoxes(g.boxes||null);setStrength(g.strength);setLayout(String(g.columns))}}>Загрузить активную карту вместо карточек</button>}
         <small>Для каждой зоны заполните внешность или действие английскими тегами до 800 символов. Общий промпт задаёт фон и стиль. Применение заменит предыдущую разметку.</small>
         <button disabled={!ready} onClick={regions}>Применить зоны к кадру</button>
       </details>}
       <button className="primary" onClick={apply}>Заменить описание и число персонажей</button>
       <input placeholder="Название сцены" value={title} onChange={e=>setTitle(e.target.value)}/>
-      <button disabled={!title.trim()} onClick={()=>record({sceneLibrary:[{title:title.trim(),rows,setting,layout,strength},...scenes.filter(x=>x.title!==title.trim())]})}>{scenes.some(x=>x.title===title.trim())?"Обновить сцену":"Сохранить сцену"}</button>
-      {scenes.map(x=><div className="inline" key={x.title}><button onClick={()=>{setRows(x.rows);setTitle(x.title);setSetting(x.setting);setLayout(x.layout||"auto");setStrength(x.strength||0.85)}}>{x.title}</button><button onClick={()=>record({sceneLibrary:scenes.filter(a=>a!==x)})}>Удалить</button></div>)}
+      <button disabled={!title.trim()} onClick={()=>record({sceneLibrary:[{title:title.trim(),rows,setting,layout,strength,boxes},...scenes.filter(x=>x.title!==title.trim())]})}>{scenes.some(x=>x.title===title.trim())?"Обновить сцену":"Сохранить сцену"}</button>
+      {scenes.map(x=><div className="inline" key={x.title}><button onClick={()=>{setRows(x.rows);setTitle(x.title);setSetting(x.setting);setLayout(x.layout||"auto");setStrength(x.strength||0.85);setBoxes(x.boxes||null)}}>{x.title}</button><button onClick={()=>record({sceneLibrary:scenes.filter(a=>a!==x)})}>Удалить</button></div>)}
       {!!actors.length&&<details><summary>Мои облики</summary>{actors.map(a=><button key={a.name} onClick={()=>record({sceneActors:actors.filter(x=>x!==a)})}>Удалить · {a.name}</button>)}</details>}
     </div>
   </details>
@@ -1397,6 +1456,7 @@ function Generation({ studio, goTo }) {
         {data.hardware?.vramTotal>0 && (data.fields.width*data.fields.height*data.fields.batch_size*data.fields.hires**2>1350000&&data.hardware.vramTotal<10000 || data.hardware.vramTotal-data.hardware.vram<800)&&<small>Возможна нехватка VRAM. Выбери «Экономия» или один кадр без второго прохода.</small>}
         {data.architecture&&<small title="Грубая оценка для загрузки всех весов на GPU с запасом на рабочие буферы. Выгрузка в RAM, VAE и дополнительные сети меняют расход.">По заголовку · {data.architecture} · ориентир VRAM ≈ {(data.weightGiB+1+1.5*data.fields.width*data.fields.height*data.fields.batch_size*data.fields.hires**2/1048576).toFixed(1)} ГиБ</small>}
         <SceneBuilder key={"scene-"+String(data.adult)+data.explicit} studio={studio} pinTags={pinTags}/>
+        <Lighting data={data} field={field}/>
         <ResourcePanel studio={studio}/>
         <CreativeTools studio={studio} pinTags={pinTags}/>
         <LoraPicker studio={studio} data={data} send={send} bridge={studio.bridge} />
@@ -1498,6 +1558,7 @@ function Generation({ studio, goTo }) {
             <img ref={node=>{if(node)node.style.transform="scale("+zoom+")"}} alt="Увеличенный результат" /><button>Закрыть · Esc</button>
           </dialog></> : <div className="blank mist-empty"><Cloud/><p>{data.generationBusy ? "Генерация кадра…" : "Здесь появится изображение"}</p>{!data.checkpoints.length && !data.generationBusy && <><p className="muted">Подключите ComfyUI и основную модель</p><button className="primary" onClick={()=>send("setup_page")}>Настроить генерацию</button></>}</div>}
       </div>
+      {data.qualityWarning&&!data.live&&<small className="frame-alert" role="status">{data.qualityWarning}</small>}
       {data.generationBusy && <progress max={data.progress[1] || 1} {...(data.progress[1] ? {value: Math.max(0, data.progress[0])} : {})} />}
       {data.timing && <p className="muted">{data.timing}</p>}
       <div className="inline preview-actions">
@@ -1777,6 +1838,7 @@ function Gallery({ studio, goTo }) {
       <div className="inline"><Toggle label="Сетка" checked={grid} onChange={setGrid} />
         {timed.length > 0 && <span className="muted">{timed.length} с замером · в среднем на пакет {(timed.reduce((sum,row) => sum + row.seconds,0)/timed.length).toFixed(1)} с</span>}</div>
       {data.restoreWarning&&<p role="alert">{data.restoreWarning}</p>}
+      {current?.qualityWarning&&<small className="frame-alert">{current.qualityWarning}</small>}
       {current?.hasImage&&<FrameRating studio={studio} id={current.id}/>}
       {cleaning && <div className="gallery-cleanup inline">
         <strong aria-live="polite">Выбрано: {markedRows.length}</strong>
@@ -1820,8 +1882,14 @@ function Editor({ studio, goTo }) {
   const [strength,setStrength]=useState("auto");
   const [cropDetail,setCropDetail]=useState(false);
   const [control,setControl] = useState("");
+  const [power,setPower]=useState(0.8),[end,setEnd]=useState(0.85);
+  const [part,setPart]=useState("outfit"),[changes,setChanges]=useState({}),[replace,setReplace]=useState("auto");
   const { snapshot: data, send, field } = studio;
   const item = data.editor;
+  const poseFile=item.controls.find(name=>/open.?pose/i.test(name)&&/xl/i.test(name));
+  const selectedControl=control||poseFile||"";
+  const mismatch=/open.?pose.*xl/i.test(selectedControl)&&/\banima\b|sd 1\./i.test(data.checkpointProfile+" "+data.architecture);
+  const prompt=changes[part]||"";
   return <>
     <header className="page-title"><h1>Редактор</h1></header>
     <div className="model-grid">
@@ -1840,6 +1908,14 @@ function Editor({ studio, goTo }) {
         <button disabled={!item.source} onClick={() => send("draw_mask")}>Нарисовать маску кистью</button>
         <button onClick={() => send("pick_mask")}>Выбрать PNG-маску</button>
         <p className="muted">{item.mask || "Белое на маске обозначает область правки"}</p>
+        <details className="lora-picker parts"><summary>Изменить часть изображения</summary><div className="flow">
+          <Select label="Область" value={part} options={[["Одежда","outfit"],["Лицо","face"],["Волосы","hair"],["Кисти","hands"],["Фон","background"],["Предмет","object"]]} onChange={setPart}/>
+          <small>Закрасьте белым только то, что хотите заменить. Для фона оставьте силуэт чёрным. Выбор части задаёт подсказку и силу, маску нарисуйте вручную.</small>
+          <textarea rows={3} maxLength={1200} aria-label="Локальное описание" value={prompt} placeholder={{outfit:"dark blue velvet jacket, silver buttons",face:"gentle smile, green eyes",hair:"short curly red hair",hands:"relaxed open hand",background:"pine forest at dawn, distant mountains",object:"brass lantern, warm glow"}[part]} onChange={e=>setChanges({...changes,[part]:e.target.value})}/>
+          <Select label="Степень изменения" options={[["По области","auto"],["Небольшая · 0,25","soft"],["Средняя · 0,40","medium"],["Сильная · 0,55","strong"],["Замена · 0,80","replace"]]} value={replace} onChange={setReplace}/>
+          <small>Используется текущий checkpoint, негативный промпт и LoRA. Описание кадра не изменится.</small>
+          <button disabled={!item.source||!item.mask||!prompt.trim()||!data.fields.checkpoint||data.generationBusy} onClick={()=>send("detail",["manual",replace,cropDetail,part,prompt])}>Применить к маске</button>
+        </div></details>
         <div className="inline">
           <button disabled={!item.source} onClick={() => send("open_source")}>Открыть исходник</button>
           <button disabled={!item.source || !data.preview} onClick={() => send("compare")}>Сравнить</button>
@@ -1853,10 +1929,15 @@ function Editor({ studio, goTo }) {
           <button disabled={!item.source || !item.mask} onClick={() => { send("inpaint"); goTo("generation"); }}>Inpainting</button>
         </div>
         <Select label="Модель Upscale" options={item.upscaleOptions} value={item.upscale} blank={item.upscaleOptions.length ? undefined : "Нет модели"} onChange={(v) => field("upscale", v)} />
-        <details className="lora-picker"><summary>ControlNet · готовая карта</summary><div className="flow">
-          <p className="muted">Выберите карту позы, глубины или контуров как исходник и соответствующую модель. Сила 0,8. Препроцессор не применяется.</p>
-          {item.controls.length ? <Select label="ControlNet" options={item.controls} value={control} blank="Выберите модель" onChange={setControl} /> : <p>Положите веса в папку controlnet в каталоге моделей ComfyUI и обновите список.</p>}
-          <button disabled={!item.source || !item.controls.includes(control)} onClick={() => {send("controlnet",control); goTo("generation");}}>По карте ControlNet</button>
+        <details className="lora-picker"><summary>ControlNet · управление позой</summary><div className="flow">
+          <small>Сохраните скелет из редактора поз как исходник или загрузите готовую карту. Для скелета нужна модель OpenPose под ваш checkpoint. Фотографии автоматически в скелет не переводятся.</small>
+          {item.controls.length ? <Select label="ControlNet" options={item.controls} value={selectedControl} blank="Выберите модель" onChange={setControl} /> : <p>Положите веса в папку controlnet каталога моделей ComfyUI и обновите список движков.</p>}
+          {mismatch&&<small role="alert">Для OpenPose XL выберите checkpoint семейства SDXL.</small>}
+          <div className="inline">{[["Свободно",0.55,0.65],["Баланс",0.8,0.85],["Точно",1,1]].map(([label,p,t])=><button key={label} aria-pressed={p===power&&t===end} onClick={()=>{setPower(p);setEnd(t)}}>{label}</button>)}</div>
+          <label>Сила позы · {power.toFixed(2)}<input type="range" min="0.05" max="1.5" step="0.05" value={power} onChange={e=>setPower(Number(e.target.value))}/></label>
+          <label>Следовать карте до {Math.round(end*100)}% шагов<input type="range" min="0.1" max="1" step="0.05" value={end} onChange={e=>setEnd(Number(e.target.value))}/></label>
+          <small>Один кадр, без второго прохода. Заполните позитивный промпт в генераторе.</small>
+          <button disabled={data.generationBusy||mismatch||!data.fields.positive.trim()||!item.source||!item.controls.includes(selectedControl)} onClick={()=>send("controlnet",[selectedControl,power,end])}>По карте ControlNet</button>
         </div></details>
         <button disabled={!item.source || !item.upscale} onClick={() => { send("upscale"); goTo("generation"); }}>Upscale</button>
         <label className="select-field"><span>Обрезка</span><input placeholder="x1, y1, x2, y2" value={item.crop} onChange={(e) => field("crop", e.target.value)} /></label>
@@ -2407,6 +2488,8 @@ function Pose({studio}){
  }
  return <details className="lora-picker" onToggle={e=>show(e.currentTarget.open)}><summary>Редактор поз · OpenPose</summary>
  <small>Перетаскивайте суставы. Для генерации нужна совместимая модель OpenPose.</small>
+ <div className="inline">{[["Стоя",initial],["Руки вверх",initial.map((p,i)=>({3:[30,14],4:[34,2],6:[70,14],7:[66,2]})[i]||p)],["Сидя",initial.map((p,i)=>({9:[28,55],10:[29,79],12:[72,55],13:[71,79],4:[30,52],7:[70,52]})[i]||p)],["Шаг",initial.map((p,i)=>({3:[31,37],4:[24,47],6:[65,37],7:[58,48],9:[34,70],10:[26,91],12:[67,68],13:[61,85]})[i]||p)]].map(([label,pose])=><button key={label} onClick={()=>update(pose)}>{label}</button>)}
+ <button onClick={()=>update(points.map(([x,y])=>[100-x,y]))}>Отразить</button></div>
  <canvas className="pose-editor" ref={canvas} width={w} height={h} onPointerDown={move} onPointerMove={move} onLostPointerCapture={()=>drag.current=-1}/>
  <button onClick={()=>update(initial)}>Сбросить</button><button onClick={()=>studio.send("pose",canvas.current.toDataURL().split(",")[1])}>Сохранить PNG и выбрать исходником</button></details>
 }

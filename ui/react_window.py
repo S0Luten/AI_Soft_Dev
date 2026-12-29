@@ -549,12 +549,24 @@ class StudioBridge(QObject):
             }
             for chat in window.roleplay.chats
         ]
+        if getattr(self, "quality_path", None) != window.result:
+            self.quality_path = window.result
+            self.quality_warning = ""
+            if window.result:
+                try:
+                    with Image.open(window.result) as image:
+                        self.quality_warning = json.loads(
+                            image.info.get("Local AI Studio", "{}")
+                        ).get("warning", "")
+                except (OSError, ValueError, TypeError, AttributeError):
+                    pass
         feedback_key = (window.library, fields["checkpoint"], window.gallery.count())
         if getattr(self, "feedback_key", None) != feedback_key:
             self.feedback = window.library.feedback(fields["checkpoint"])
             self.feedback_key = feedback_key
         return json.dumps(
             {
+                "qualityWarning": getattr(self, "quality_warning", ""),
                 "feedback": self.feedback,
                 "version": VERSION,
                 "page": self.page,
@@ -782,6 +794,7 @@ class StudioBridge(QObject):
                     "favorite": bool(row["favorite"]),
                     "seed": str(data.get("seed", "")),
                     "seconds": data.get("seconds"),
+                    "qualityWarning": data.get("warning", ""),
                     "checkpoint": data.get("checkpoint", ""),
                     "state": row["state"],
                     "hasImage": bool(row["path"]) and row["state"] == "COMPLETED",
@@ -851,7 +864,7 @@ class StudioBridge(QObject):
         if window.result and not window.live_frame:
             window.enqueue(edit=("upscale", window.result, None, window.upscale.currentText()))
 
-    async def detail(self, source, mode="both", strength="auto", crop=False):
+    async def detail(self, source, mode="both", strength="auto", crop=False, part="", change=""):
         import subprocess
         from uuid import uuid4
 
@@ -890,8 +903,23 @@ class StudioBridge(QObject):
                 return
             w.mask = mask
             w.editor_mask.setText(str(mask))
-            settings = w.prepare_generation()
+            parts = {
+                "face": "face, detailed eyes",
+                "outfit": "clothing, detailed fabric",
+                "background": "background, scenery",
+                "hair": "hair, detailed strands",
+                "hands": "hands, natural fingers",
+                "object": "object",
+            }
+            local = ""
+            if part:
+                if part not in parts or not change.strip():
+                    raise ValueError("Выберите область и опишите изменение.")
+                local = change.strip()[:1200] + ", " + parts[part]
+            settings = w.prepare_generation(local_prompt=local)
             with Image.open(mask) as area:
+                if not area.convert("L").getbbox():
+                    raise ValueError("Пустая маска. Выделите область белым.")
                 width, height = area.size
             scale = min(
                 1.0,
@@ -901,19 +929,29 @@ class StudioBridge(QObject):
             width, height = [int(x * scale) // 8 * 8 for x in (width, height)]
             if min(width, height) < 64:
                 raise ValueError("Слишком узкая область для коррекции.")
-            auto = {"face": 0.30, "hands": 0.48}.get(mode, 0.40)
+            auto = {
+                "face": 0.30,
+                "hands": 0.48,
+                "outfit": 0.65,
+                "background": 0.75,
+                "hair": 0.55,
+                "object": 0.65,
+            }.get(part or mode, 0.40)
             settings = settings.model_copy(
                 update={
                     "hires": 1,
                     "batch_size": 1,
                     "batch_count": 1,
                     "steps": min(settings.steps, 18),
-                    "denoise": {"soft": 0.25, "medium": 0.4, "strong": 0.55}.get(strength, auto),
+                    "denoise": {"soft": 0.25, "medium": 0.4, "strong": 0.55, "replace": 0.8}.get(
+                        strength, auto
+                    ),
                     "width": width,
                     "height": height,
                 }
             )
-            w.enqueue(settings, ("detail", source, mask, "crop" if crop else ""))
+            method = ("part_crop" if crop else "part") if part else ("crop" if crop else "")
+            w.enqueue(settings, ("detail", source, mask, method))
             self.page = "generation"
         except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
             w.error(exc)
@@ -1015,11 +1053,35 @@ class StudioBridge(QObject):
                 self.window.submit_edit("ipadapter")
             elif action == "controlnet":
                 control = json.loads(raw)
+                power, end = 0.8, 1.0
+                if isinstance(control, list):
+                    control, power, end = control
                 if control not in choices(
                     self.window.nodes, "ControlNetLoader", "control_net_name"
                 ):
                     raise ValueError("Выберите установленную модель ControlNet.")
-                self.window.submit_edit("controlnet", control)
+                w = self.window
+                if not w.source or not w.source.is_file():
+                    raise ValueError("Выберите карту ControlNet.")
+                from services.lora_matching import checkpoint_family
+
+                settings = w.prepare_generation()
+                family = checkpoint_family(settings.checkpoint)
+                if "openposexl" in control.lower() and family in {"anima", "sd15"}:
+                    raise ValueError("OpenPose XL требует checkpoint семейства SDXL.")
+                settings = type(settings).model_validate(
+                    {
+                        **settings.model_dump(),
+                        "control_strength": power,
+                        "control_end": end,
+                        "hires": 1,
+                        "batch_size": 1,
+                        "batch_count": 1,
+                        "denoise": 1,
+                    }
+                )
+                w.enqueue(settings, ("controlnet", w.source, None, control))
+                self.page = "generation"
             elif action == "copy_character":
                 self.window.copy_character_to_current_space(json.loads(raw))
             elif action == "import_character":

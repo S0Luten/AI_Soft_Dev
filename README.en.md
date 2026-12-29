@@ -1,6 +1,6 @@
 # Sad0Loje SoftDev
 
-[Download Windows x64 installer · 2.0.0](https://github.com/S0Luten/AI_Soft_Dev/releases/download/v2.0.0/LocalAIStudio_Setup_v2.0.0_x64.exe)
+[Download Windows x64 installer · 2.0.1](https://github.com/S0Luten/AI_Soft_Dev/releases/download/v2.0.1/LocalAIStudio_Setup_v2.0.1_x64.exe)
 
 The standard setup installs the app and creates folders for optional engines and models. For the optional offline bundle, keep Setup.exe and every .bin part together. Run Setup.exe, place full image checkpoints in models/checkpoints and standalone Chat/Instruct GGUF files in models/gguf. Use the first-run panel to refresh models or restart the app. ComfyUI with embedded Python and llama.cpp are bundled in Full only. Weights and GPU drivers are not included. See [build instructions](docs/BUILD-FULL.md).
 

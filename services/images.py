@@ -147,3 +147,20 @@ def restore_detail(data, patch):
     buf = BytesIO()
     output.save(buf, "PNG")
     return buf.getvalue()
+
+
+def component_patch(source, mask, size):
+    """Keep original pixels outside the edited area at the source resolution."""
+    with Image.open(source) as raw:
+        base = ImageOps.exif_transpose(raw).convert("RGBA")
+    with Image.open(mask) as raw:
+        region = ImageOps.exif_transpose(raw).convert("L")
+    if region.size != base.size:
+        raise ValueError("Размер маски должен совпадать с исходным изображением.")
+    if not region.getbbox():
+        raise ValueError("Выделите часть изображения белым.")
+    frame = base.convert("RGB").resize(size, Image.Resampling.LANCZOS)
+    frame.putalpha(ImageOps.invert(region.resize(size, Image.Resampling.BILINEAR)))
+    buffer = BytesIO()
+    frame.save(buffer, "PNG")
+    return buffer.getvalue(), (base, region, (0, 0, *base.size))
