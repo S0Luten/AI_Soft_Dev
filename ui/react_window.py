@@ -8,7 +8,7 @@ from pathlib import Path
 
 import httpx
 from PIL import Image
-from PySide6.QtCore import QObject, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QFile, QObject, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import (
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QInputDialog,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QStackedWidget,
@@ -39,6 +40,7 @@ from clients.downloads import CATALOG, pull
 from clients.llamacpp import inventory
 from services.character_cards import read_character_card
 from services.chat_json import Cast, export_history, import_history
+from services.disk_space import cleanup_candidates, disk_report
 from services.lightweight import compatibility
 from services.references import MAX_SELECTION
 from services.resources import sample
@@ -68,10 +70,10 @@ class AssetsOnly(QWebEngineUrlRequestInterceptor):
             info.block(True)
 
 
-def thumbnail(path):
+def thumbnail(path, limit=360):
     try:
         with Image.open(path) as image:
-            image.thumbnail((360, 360))
+            image.thumbnail((limit, limit))
             stream = io.BytesIO()
             image.convert("RGB").save(stream, "JPEG", quality=86)
             return "data:image/jpeg;base64," + base64.b64encode(stream.getvalue()).decode("ascii")
@@ -215,16 +217,18 @@ class StudioBridge(QObject):
         gallery = self.window.gallery
         for index in range(gallery.count()):
             row = gallery.item(index).data(Qt.ItemDataRole.UserRole)
-            if row["id"] == identifier and row["path"]:
+            if row["id"] == identifier.removeprefix("full:") and row["path"]:
                 self.window.spawn(self.load_thumbnail(identifier, row["path"], self.window.library))
                 break
 
     async def load_thumbnail(self, identifier, path, library):
         async with self.thumbnail_limit:
             if library is self.window.library and (
-                self.page == "gallery" or identifier.startswith("cover:")
+                self.page in {"gallery", "home"} or identifier.startswith("cover:")
             ):
-                data = await asyncio.to_thread(thumbnail, path)
+                data = await asyncio.to_thread(
+                    thumbnail, path, 3072 if identifier.startswith("full:") else 360
+                )
                 if library is self.window.library:
                     self.thumbnailReady.emit(identifier, data)
 
@@ -232,14 +236,22 @@ class StudioBridge(QObject):
         super().__init__(stack)
         self.window, self.stack = window, stack
         self.hardware = {}
+        self.measuring = False
+        self.restore_warning = ""
+        self.previous_busy = False
+        self.restarted = set()
         self.download_task = None
         self.download = {}
         self.setup_revision = 0
+        self.disk_usage = None
+        self.disk_busy = False
         self.cover_versions = {}
         self.thumbnail_limit = asyncio.Semaphore(2)
         self._preview_path = None
         self._preview_data = ""
-        self.page = "generation"
+        self.page = (
+            "home" if window.layout_settings.value("home", False, type=bool) else "generation"
+        )
         self.integration = Integration(window)
         self.active_chat = 1
         self.actions = {
@@ -292,10 +304,109 @@ class StudioBridge(QObject):
             "browse_loras": window.preferences.browse_lora_dir,
         }
 
+    async def scan_disk(self, selected=None):
+        self.disk_busy = True
+        root = self.window.workspace
+        try:
+            if selected:
+                paths = await asyncio.to_thread(cleanup_candidates, root)
+                wanted = set(selected)
+                paths = [path for path in paths if path.relative_to(root).as_posix() in wanted]
+                if (
+                    paths
+                    and QMessageBox.question(
+                        self.window, "Очистка", f"Переместить в корзину объектов: {len(paths)}?"
+                    )
+                    == QMessageBox.StandardButton.Yes
+                ):
+                    failed = sum(
+                        not QFile(str(path)).moveToTrash()
+                        for path in paths
+                        if path.resolve() == path and not path.is_junction()
+                    )
+                    self.window.statusBar().showMessage(
+                        f"В корзину: {len(paths) - failed}. Ошибок: {failed}."
+                    )
+            self.disk_usage = await asyncio.to_thread(disk_report, root)
+        finally:
+            self.disk_busy = False
+
+    async def measure(self):
+        try:
+            self.hardware = await asyncio.to_thread(sample)
+        finally:
+            self.measuring = False
+
     async def monitor(self):
         while not self.window.closing.is_set():
-            self.hardware = await asyncio.to_thread(sample)
-            await asyncio.sleep(4)
+            if self.window.layout_settings.value("monitor_gpu", False, type=bool):
+                if not self.measuring:
+                    self.measuring = True
+                    await self.measure()
+            w = self.window
+            busy = bool(w.worker and not w.worker.done())
+            if (
+                self.previous_busy
+                and not busy
+                and not w.pending
+                and not w.gpu_lock.locked()
+                and w.layout_settings.value("autoFree", False, type=bool)
+            ):
+                await self.release_vram()
+            self.previous_busy = busy
+            if (
+                w.layout_settings.value("recover", False, type=bool)
+                and not getattr(w, "engines_starting", False)
+                and not w.closing.is_set()
+            ):
+                for engine, proc in list(w.processes.owned.items()):
+                    if engine not in self.restarted and proc.poll() not in (0, None):
+                        self.restarted.add(engine)
+                        w.spawn(w.processes.start(engine, w.settings))
+            await asyncio.sleep(5)
+
+    def restore_frame(self, row):
+        from app.schema import Generation
+        from services.workflow import checkpoints, choices
+
+        w = self.window
+        recipe = Generation.model_validate_json(row["metadata"])
+        required = [(recipe.checkpoint, checkpoints(w.nodes))]
+        required.append((recipe.vae, choices(w.nodes, "VAELoader", "vae_name")))
+        available = choices(w.nodes, "LoraLoader", "lora_name")
+        required.extend((item.name, available) for item in recipe.loras if item.enabled)
+        import re
+
+        from app.prompt_profiles import is_anima
+
+        root = w.settings.comfy_models
+        if root:
+            embeds = {f.stem.casefold() for f in (root / "embeddings").glob("*.safetensors")}
+            for name in re.findall(
+                r"embedding:([^,():\s]+)", recipe.positive + "," + recipe.negative, flags=re.I
+            ):
+                if name.removesuffix(".safetensors").casefold() not in embeds:
+                    required.append((name, []))
+        if is_anima(recipe.checkpoint):
+            required[0] = (recipe.checkpoint, choices(w.nodes, "UNETLoader", "unet_name"))
+            required.extend(
+                [
+                    ("qwen_3_06b_base.safetensors", choices(w.nodes, "CLIPLoader", "clip_name")),
+                    (
+                        recipe.vae or "qwen_image_vae.safetensors",
+                        choices(w.nodes, "VAELoader", "vae_name"),
+                    ),
+                ]
+            )
+        missing = list(
+            dict.fromkeys(name for name, options in required if name and name not in options)
+        )
+        if missing:
+            self.restore_warning = "Проверьте подключение ComfyUI и файлы: " + ", ".join(missing)
+            return
+        w.restore_generation(recipe.model_dump())
+        self.restore_warning = ""
+        self.page = "generation"
 
     def open_gguf(self):
         path = self.window.workspace / "models" / "gguf"
@@ -356,7 +467,19 @@ class StudioBridge(QObject):
 
         info = {}
         root = window.settings.comfy_models
+        weight_gib = 0
+        detected = ""
         if root and self.page == "generation":
+            from services.lora_matching import architecture, file_signature
+
+            name = Path(fields["checkpoint"])
+            if not name.anchor and ".." not in name.parts and name.suffix.lower() == ".safetensors":
+                for folder in ("checkpoints", "diffusion_models"):
+                    path = root / folder / name
+                    if sig := file_signature(path):
+                        weight_gib = sig[1] / 1024**3
+                        detected = architecture(path, sig)
+                        break
             key = (root, fields["checkpoint"], int(time.monotonic() // 6))
             if getattr(self, "embedding_key", None) != key:
                 self.embedding_info = {
@@ -391,6 +514,7 @@ class StudioBridge(QObject):
                 "autoMemory": window.layout_settings.value(
                     chat.character_key + "_auto", True, type=bool
                 ),
+                "scene": window.layout_settings.value(chat.character_key + "_scene", "", type=str),
                 "memory": window.layout_settings.value(
                     chat.character_key + "_memory", "", type=str
                 ),
@@ -413,6 +537,8 @@ class StudioBridge(QObject):
                 "version": VERSION,
                 "page": self.page,
                 "setupRevision": self.setup_revision,
+                "diskUsage": self.disk_usage if self.page == "settings" else None,
+                "diskBusy": self.disk_busy,
                 "comfyReady": bool(window.nodes),
                 "startingEngines": getattr(window, "engines_starting", False),
                 "coverVersions": self.cover_versions if self.page == "models" else {},
@@ -422,6 +548,12 @@ class StudioBridge(QObject):
                     f"favorites_{window.project_mode}", "[]", type=str
                 ),
                 "hardware": self.hardware,
+                "measuring": self.measuring,
+                "monitorGpu": window.layout_settings.value("monitor_gpu", False, type=bool),
+                "restoreWarning": self.restore_warning,
+                "notebook": window.layout_settings.value(
+                    "notebook_" + str(window.project_mode), "{}", type=str
+                ),
                 "catalog": CATALOG if self.page == "models" else {},
                 "directModels": list(inventory(window.workspace)) if self.page == "models" else [],
                 "download": self.download,
@@ -445,6 +577,16 @@ class StudioBridge(QObject):
                     and (window.settings.comfy_dir / "ComfyUI/main.py").is_file()
                 ),
                 "visionModel": window.preferences.fields["vision_model"].currentText(),
+                "archives": [
+                    Path(x).name
+                    for x in window.layout_settings.value(
+                        "archives_" + str(window.project_mode), [], type=list
+                    )
+                ]
+                if self.page == "home"
+                else [],
+                "weightGiB": weight_gib,
+                "architecture": detected,
                 "checkpoints": combo_names(form.fields["checkpoint"]),
                 "textModels": [
                     form.prompt_model.itemData(i) for i in range(1, form.prompt_model.count())
@@ -566,7 +708,7 @@ class StudioBridge(QObject):
                 "canReuseSeed": bool(
                     window.result_recipe and not window.result_recipe[1] and window.seed >= 0
                 ),
-                "gallery": self.gallery() if self.page in {"gallery", "project"} else [],
+                "gallery": self.gallery() if self.page in {"gallery", "project", "home"} else [],
                 "galleryQuery": window.query.text(),
                 "galleryFavorites": window.favorites.isChecked(),
                 "gallerySort": window.sort.currentIndex(),
@@ -592,6 +734,11 @@ class StudioBridge(QObject):
         rows = []
         for index in range(gallery.count()):
             row = gallery.item(index).data(Qt.ItemDataRole.UserRole)
+            if self.page == "home":
+                if not row["path"] or row["state"] != "COMPLETED":
+                    continue
+                if len(rows) >= 9:
+                    break
             data = json.loads(row["metadata"])
             rows.append(
                 {
@@ -862,6 +1009,15 @@ class StudioBridge(QObject):
                 if len(raw) < 4096 and isinstance(json.loads(raw), dict):
                     previous = self.window.layout_settings.value("desktop_layout", "{}", type=str)
                     self.window.layout_settings.setValue("desktop_layout", raw)
+                    layout = json.loads(raw)
+                    for option in ("home", "recover", "autoFree"):
+                        self.window.layout_settings.setValue(option, layout.get(option) is True)
+                    scale = layout.get("scale", 100)
+                    if isinstance(scale, int) and 75 <= scale <= 140:
+                        self.window.layout_settings.setValue("scale", scale)
+                        view = self.window.findChild(StudioView)
+                        if view:
+                            view.setZoomFactor(scale / 100)
                     try:
                         old_accent = json.loads(previous).get("accent")
                     except (ValueError, AttributeError):
@@ -886,17 +1042,64 @@ class StudioBridge(QObject):
                 self.page = json.loads(raw)
                 if self.page == "settings":
                     self.window.open_setup = False
-                if self.page in {"gallery", "project"}:
+                if self.page in {"gallery", "project", "home"}:
                     self.window.spawn(self.window.load_gallery())
+            elif action in {"disk_scan", "disk_clean"}:
+                if self.window.workspace and not self.disk_busy and self.page == "settings":
+                    selected = json.loads(raw) if action == "disk_clean" else None
+                    if selected is not None and (
+                        not isinstance(selected, list)
+                        or not all(isinstance(item, str) for item in selected)
+                    ):
+                        raise ValueError("Некорректный выбор.")
+                    self.disk_busy = True
+                    self.window.spawn(self.scan_disk(selected))
+            elif (
+                action == "notebook" and len(raw) < 2_000_000 and isinstance(json.loads(raw), dict)
+            ):
+                self.window.layout_settings.setValue(
+                    "notebook_" + str(self.window.project_mode), raw
+                )
+            elif action == "measure" and not self.measuring:
+                self.measuring = True
+                self.window.spawn(self.measure())
+            elif action == "monitor_gpu":
+                self.window.layout_settings.setValue("monitor_gpu", json.loads(raw) is True)
+            elif action == "lora_bundle":
+                bundle = json.loads(raw)
+                items = [Lora.model_validate(item) for item in bundle["items"]]
+                self.window.form.set_loras(items)
+                self.window.lora_scale = min(2, max(0, float(bundle["scale"])))
+                self.window.set_auto_lora(False)
+                self.window.excluded_loras.clear()
+            elif action == "archive_folder" and self.page == "home":
+                paths = self.window.layout_settings.value(
+                    "archives_" + str(self.window.project_mode), [], type=list
+                )
+                folder = Path(paths[int(json.loads(raw))]).parent
+                if folder.is_dir():
+                    QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+            elif action == "gallery_remove":
+                self.window.remove_gallery_rows(json.loads(raw))
             elif action == "gallery_action":
                 operation, identifier = json.loads(raw)
-                if operation not in {"open", "favorite", "json", "repeat", "delete"}:
+                if operation not in {"open", "favorite", "json", "repeat", "delete", "editor"}:
                     raise ValueError("Команда галереи не поддерживается.")
                 gallery = self.window.gallery
                 for index in range(gallery.count()):
                     if gallery.item(index).data(Qt.ItemDataRole.UserRole)["id"] == identifier:
                         gallery.setCurrentRow(index)
-                        self.window.gallery_action(operation)
+                        row = gallery.item(index).data(Qt.ItemDataRole.UserRole)
+                        if operation == "repeat":
+                            self.restore_frame(row)
+                        elif operation == "editor" and row["path"] and Path(row["path"]).is_file():
+                            self.window.source = Path(row["path"])
+                            self.window.mask = None
+                            self.window.editor_mask.clear()
+                            self.window.editor_source.setText(row["path"])
+                            self.page = "editor"
+                        else:
+                            self.window.gallery_action(operation)
                         break
             elif action == "setting":
                 key, value = json.loads(raw)
@@ -1087,9 +1290,20 @@ class StudioBridge(QObject):
             self.window.spawn(self.delete_chat(chat))
         elif action in {"import_json", "export_json"}:
             self.choose_chat_file(chat, action)
+        elif action == "continue" and chat.send.isEnabled():
+            history = chat.store.history(slot, 2)
+            if history and history[-1]["role"] == "assistant":
+                chat.submit(
+                    retry=(
+                        chat.store.count(slot) - 1,
+                        "Продолжи с места остановки. Не повторяй написанное.",
+                        history[-1]["content"],
+                        True,
+                    )
+                )
         elif action == "older":
             chat.history_limit += 80
-        elif action in {"title", "memory"}:
+        elif action in {"title", "memory", "scene"}:
             self.window.layout_settings.setValue(
                 chat.character_key + "_" + action, str(value)[:4000]
             )
@@ -1187,6 +1401,9 @@ def attach_react(window) -> bool:
     window.setCentralWidget(stack)
     stack.addWidget(native)
     view = StudioView(stack)
+    view.setZoomFactor(
+        max(75, min(140, window.layout_settings.value("scale", 100, type=int))) / 100
+    )
     view.setAcceptDrops(True)
     stack.addWidget(view)
     # Keep an explicit reference to the interceptor for the life of this profile.

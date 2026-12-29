@@ -188,6 +188,66 @@ def suggested_tags(metadata):
         return ()
 
 
+def file_signature(path):
+    try:
+        stat = path.stat()
+        return stat.st_mtime_ns, stat.st_size
+    except OSError:
+        return None
+
+
+@lru_cache(maxsize=1024)
+def cached_metadata(model, family, fallback, signature):
+    return metadata_rule(model, family, fallback)
+
+
+@lru_cache(maxsize=64)
+def architecture(path, signature):
+    if not signature or path.suffix.lower() != ".safetensors":
+        return ""
+    try:
+        with path.open("rb") as stream:
+            size = int.from_bytes(stream.read(8), "little")
+            if not 0 < size <= 16 * 1024**2:
+                return ""
+            header = json.loads(stream.read(size))
+        for key, tensor in header.items():
+            if key.endswith("blocks.0.adaln_modulation_cross_attn.1.weight"):
+                return (
+                    "Anima"
+                    if any(
+                        k.endswith("llm_adapter.blocks.0.cross_attn.k_proj.weight") for k in header
+                    )
+                    else "Cosmos"
+                )
+            if key.endswith("attn2.to_k.weight") and tensor.get("shape"):
+                return {768: "SD 1.x", 1024: "SD 2.x", 2048: "SDXL", 1280: "SDXL Refiner"}.get(
+                    tensor["shape"][-1], ""
+                )
+            if key.endswith("double_blocks.0.img_attn.qkv.weight"):
+                return "FLUX"
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError, KeyError):
+        pass
+    return ""
+
+
+def checkpoint_families(root, names):
+    families = {}
+    if root:
+        for name in dict.fromkeys(names):
+            path = Path(name)
+            if path.anchor or ".." in path.parts or path.suffix.lower() != ".safetensors":
+                continue
+            for folder in ("checkpoints", "diffusion_models"):
+                model = root / folder / path
+                if signature := file_signature(model):
+                    family = architecture(model, signature)
+                    if family:
+                        families[name] = family
+                    break
+    return families
+
+
 def metadata_rule(model: Path, family: str, fallback: str) -> Rule:
     metadata = {}
     tensor = ""
@@ -336,7 +396,18 @@ def read_rule(name: str, roots: tuple[Path, ...]) -> Rule:
             continue
         from dataclasses import replace
 
-        rule = replace(metadata_rule(model, family, fallback), name=name)
+        rule = replace(
+            cached_metadata(
+                model,
+                family,
+                fallback,
+                tuple(
+                    file_signature(f)
+                    for f in (model, model.with_suffix(".json"), model.with_suffix(".civitai.info"))
+                ),
+            ),
+            name=name,
+        )
         if rule.family == "checkpoint":
             return rule
         if stem.casefold() in WARCRAFT_RACES and rule.family == "illustrious":

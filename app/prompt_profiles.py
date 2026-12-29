@@ -100,7 +100,17 @@ def is_pony(checkpoint: str) -> bool:
     return re.sub(r"[^a-z0-9]", "", name).startswith("ponydiffusionv6xl")
 
 
+_local_families: dict[str, str] = {}
+
+
+def set_local_families(families: dict[str, str]):
+    global _local_families
+    _local_families = dict(families)
+
+
 def is_anima(checkpoint: str) -> bool:
+    if family := _local_families.get(checkpoint):
+        return family == "Anima"
     name = checkpoint.replace(chr(92), "/").rsplit("/", 1)[-1].casefold()
     return bool(re.search(r"(?:^|[^a-z])anima(?:$|[^a-z0-9]|(?:base)?(?:2|29)b)", name))
 

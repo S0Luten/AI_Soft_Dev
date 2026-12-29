@@ -314,6 +314,16 @@ class Window(QMainWindow, Pages, Projects):
                 client = Comfy(http)
                 await client.stats()
                 nodes = await client.nodes()
+                from app.prompt_profiles import set_local_families
+                from services.lora_matching import checkpoint_families
+
+                names = choices(nodes, "CheckpointLoaderSimple", "ckpt_name") + choices(
+                    nodes, "UNETLoader", "unet_name"
+                )
+                families = await asyncio.to_thread(
+                    checkpoint_families, self.settings.comfy_models, names
+                )
+                set_local_families(families)
                 rules = await asyncio.to_thread(
                     load_rules, self.settings, choices(nodes, "LoraLoader", "lora_name")
                 )
@@ -1124,6 +1134,9 @@ class Window(QMainWindow, Pages, Projects):
             if value and field.findText(value) < 0:
                 field.addItem(value)
         self.form.load(settings.model_dump())
+        self.lora_scale = 1.0
+        self.excluded_loras.clear()
+        self.prompt_transfer += 1
         self.auto_lora = False
         self.prompt_origin = None
 

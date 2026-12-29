@@ -366,6 +366,13 @@ class Projects:
                     self.import_archive(Path(path), bool(options.get("weights")))
                 )
 
+    def remember_archive(self, path, mode):
+        key = "archives_" + str(mode)
+        recent = self.layout_settings.value(key, [], type=list)
+        self.layout_settings.setValue(
+            key, [str(path), *[item for item in recent if item != str(path)][:4]]
+        )
+
     async def export_archive(self, path: Path, options: dict, chat) -> None:
         project = self.project
         manifest = Manifest(
@@ -411,6 +418,7 @@ class Projects:
                     manifest.weights.append(name)
                     assets[f"weights/{name}"] = file
         await asyncio.to_thread(write_archive, path, manifest, assets)
+        self.remember_archive(path, manifest.adult)
         self.statusBar().showMessage(f"Архив сохранён: {path.name}")
 
     async def import_archive(self, path: Path, weights: bool) -> None:
@@ -462,6 +470,7 @@ class Projects:
             self.restore_generation(manifest.recipe.model_dump())
         self.save_project()
         await self.load_gallery()
+        self.remember_archive(path, mode)
         missing = []
         inventory = {
             f"{folder}/{name.replace(chr(92), '/')}"

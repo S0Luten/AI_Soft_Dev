@@ -5,7 +5,7 @@ from pathlib import Path
 
 import httpx
 import yaml
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QFile, QSize, Qt
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -293,7 +293,7 @@ class Pages:
             data = json.loads(row["metadata"])
             text = f"{row['created'][:19]} · {row['state']} · {data['checkpoint']} · {data['seed']}"
             item = QListWidgetItem(("★ " if row["favorite"] else "") + text)
-            if row["path"]:
+            if row["path"] and not hasattr(self, "react_ready"):
                 item.setIcon(QIcon(row["path"]))
             item.setData(Qt.ItemDataRole.UserRole, row)
             self.gallery.addItem(item)
@@ -318,17 +318,59 @@ class Pages:
                 )
                 if target:
                     atomic_write(Path(target), row["metadata"].encode("utf-8"))
-            elif (
-                action == "delete"
-                and QMessageBox.question(self, "Удаление", "Удалить запись и связанный PNG?")
-                == QMessageBox.StandardButton.Yes
-            ):
-                if path and path.name == f"{row['id']}.png":
-                    path.unlink(missing_ok=True)
-                self.library.remove(row["id"])
+            elif action == "delete":
+                self.remove_gallery_rows([row["id"]])
+                return
             self.spawn(self.load_gallery())
         except (OSError, ValueError) as error:
             self.error(error)
+
+    def remove_gallery_rows(self, identifiers: list[str]) -> None:
+        if not isinstance(identifiers, list) or not all(
+            isinstance(item, str) for item in identifiers
+        ):
+            raise ValueError("Некорректный выбор галереи.")
+        selected = set(identifiers)
+        rows = [
+            self.gallery.item(index).data(Qt.ItemDataRole.UserRole)
+            for index in range(self.gallery.count())
+        ]
+        rows = [row for row in rows if row["id"] in selected]
+        if not rows:
+            return
+        favorites = sum(bool(row["favorite"]) for row in rows)
+        question = (
+            f"Удалить записей: {len(rows)}? Связанные PNG будут перемещены в корзину Windows. "
+            "Записи исчезнут из галереи."
+        )
+        if favorites:
+            question += f" В том числе из избранного: {favorites}."
+        library = self.library
+        if (
+            QMessageBox.question(self, "Очистка галереи", question)
+            != QMessageBox.StandardButton.Yes
+        ):
+            return
+        if library is not self.library:
+            return
+        failed = 0
+        for row in rows:
+            path = Path(row["path"]) if row["path"] else None
+            try:
+                if path and path.name == f"{row['id']}.png" and path.exists():
+                    if (
+                        path.is_symlink()
+                        or not path.is_file()
+                        or not QFile(str(path)).moveToTrash()
+                    ):
+                        raise OSError("Не удалось переместить файл в корзину.")
+                library.remove(row["id"])
+            except OSError:
+                failed += 1
+        self.spawn(self.load_gallery())
+        self.statusBar().showMessage(
+            f"Удалено: {len(rows) - failed}. Осталось из-за ошибок: {failed}."
+        )
 
     def make_editor(self) -> None:
         layout = self.page(self.t("Редактор", "Editor"))

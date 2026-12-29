@@ -449,3 +449,25 @@ button.primary:hover{background:color-mix(in srgb,var(--accent) 91%,var(--text))
 .workspace-dot:is(:hover,:focus-visible)::before{opacity:1}
 .compact .version-row{justify-content:center}
 .compact .version-row .version{display:none}
+
+.gallery-cleanup{padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--raised)}
+.gallery-cleanup strong{margin-inline-end:4px}
+.gallery-cleanup .gallery-remove:not(:disabled){color:#9e2843;border-color:currentColor}
+:root[data-theme=dark] .gallery-cleanup .gallery-remove:not(:disabled){color:#ffafbe}
+
+.style-library{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:8px}
+.style-library button{display:grid;gap:6px;min-width:0;white-space:normal;padding:6px;justify-items:center}
+.style-library svg{width:100%;border-radius:8px}
+.done-toast{position:fixed;right:24px;bottom:56px;z-index:60;box-shadow:0 6px 32px #0003}
+.notices .flow button{text-align:left;overflow-wrap:anywhere;white-space:normal}
+.sidebar nav{overflow-y:auto;min-height:0}
+
+.full-frame{width:94vw;height:92vh;overflow:auto;padding:0}
+.full-frame>button{position:sticky;top:8px;left:8px;z-index:2}
+.full-frame .thumb,.full-frame .thumb img{display:block;width:100%;height:auto;max-height:none;min-height:40px}
+
+.prompt-layer{position:relative;min-width:0}
+.prompt-layer textarea{display:block}
+.prompt-overlay{position:absolute;inset:1px;overflow:hidden;padding:9px 10px;line-height:1.48;white-space:pre-wrap;overflow-wrap:break-word;pointer-events:none;color:transparent}
+.basic-fields .prompt-overlay{padding-block:7px}
+.prompt-overlay mark{color:transparent;background:#ff923643;border-bottom:1px solid #fc9236}

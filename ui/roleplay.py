@@ -99,7 +99,7 @@ class RoleplayPage(QTabWidget):
         if not approved or not available():
             return None
         slot = self.store.delete_chat(chat.slot)
-        for suffix in ("", "_title", "_memory", "_card", "_cast", "_auto", "_cpu"):
+        for suffix in ("", "_title", "_memory", "_card", "_cast", "_auto", "_cpu", "_scene"):
             prefs.remove(chat.character_key + suffix)
         prefs.remove(chat.model_key)
         self.removeTab(self.indexOf(chat))
@@ -285,13 +285,18 @@ class RoleplayChat(QWidget):
                     f"Current scene notes: {context}"
                 )
             history = store.history(self.slot, 128)
-            if retry:
+            continuing = bool(retry and len(retry) > 3)
+            if retry and not continuing:
                 history = history[:-2]
             memory = window.layout_settings.value(self.character_key + "_memory", "", type=str)
             from services.chat_memory import lore_context
 
             context += "\n" + lore_context(memory, history, message)
-            if retry:
+            context += "\n" + window.layout_settings.value(
+                self.character_key + "_scene", "", type=str
+            )
+            context += "\nУчитывай изменения отношений, цели и обстановку. Проявляй инициативу, развивай действие без повторов и без реплик за пользователя."
+            if retry and not continuing:
                 context += "\nДай другой вариант ответа с новым действием и формулировкой."
             async with (
                 self.inference,
@@ -340,9 +345,13 @@ class RoleplayChat(QWidget):
                     on_text=lambda text: setattr(self, "partial", text),
                     explicit=explicit,
                 )
-            if cast.current() and not reply.startswith(cast.speaker + ":"):
+            if not continuing and cast.current() and not reply.startswith(cast.speaker + ":"):
                 reply = cast.speaker + ": " + reply
             if retry:
+                if continuing:
+                    if reply.strip() == retry[2].strip():
+                        raise ValueError("Модель повторила ответ. Попробуйте продолжить ещё раз.")
+                    reply = retry[2].rstrip() + "\n" + reply.removeprefix(retry[2]).strip()
                 store.edit_turn(self.slot, retry[0], retry[2], reply)
             else:
                 store.append_turn(self.slot, message, reply)
@@ -375,6 +384,9 @@ class RoleplayChat(QWidget):
 
             memory = self.window.layout_settings.value(self.character_key + "_memory", "", type=str)
             context += "\n" + lore_context(memory, history, "").split("Продвигай сцену")[0]
+            context += "\n" + self.window.layout_settings.value(
+                self.character_key + "_scene", "", type=str
+            )
             self.window.compose_from_chat(context, history, card, illustrate=illustrate)
         except ValueError as error:
             self.window.error(error)

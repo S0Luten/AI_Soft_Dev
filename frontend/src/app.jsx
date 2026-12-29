@@ -7,7 +7,7 @@ const pages = {
   generation: "Генерация", roleplay: "Ролевой чат", models: "Модели",
   gallery: "Галерея", editor: "Редактор", settings: "Настройки",
   web: "Интернет-справка",
-  project: "Проект",
+  project: "Шаблоны", home:"Обзор",
 };
 const generationStatus = {
   QUEUED: "В очереди", GENERATING_IMAGE: "Генерация изображения", DOWNLOADING: "Получение результата",
@@ -74,7 +74,12 @@ function useStudio() {
   function ranked(list,kind) {
     return [...list].sort((a,b)=>Number(stars.includes(kind+b))-Number(stars.includes(kind+a)));
   }
-  return { snapshot, send, field, chat, bridge, layout, save, stars, star, ranked };
+  const book=preference(snapshot?.notebook,{});
+  function record(changes){
+    const value={...book,...changes};
+    send("notebook",value,current=>({...current,notebook:JSON.stringify(value)}));
+  }
+  return { snapshot, send, field, chat, bridge, layout, save, stars, star, ranked, book, record };
 }
 
 function Select({ label, value, options, onChange, blank }) {
@@ -520,7 +525,7 @@ function TagLibrary({studio,has,toggle,adultToggle,toolbar}){
   };
   const tab=(id,name,n)=><button key={id} aria-pressed={section===id||(id===""&&!!picked)} onClick={()=>change(id)}><span>{name}</span><small>{n}</small></button>;
   return <>
-    {toolbar&&createPortal(<button className="tag-launch" title={"Каталог тегов · "+catalog.length+" · Ctrl+K"} onClick={launch}>Теги{chosen.length?" · "+chosen.length:" ＋"}</button>,toolbar)}
+    {toolbar&&createPortal(<button className="tag-launch" title={"Каталог тегов · "+catalog.length+" · Ctrl+Shift+K"} onClick={launch}>Теги{chosen.length?" · "+chosen.length:" ＋"}</button>,toolbar)}
     <dialog className="library" aria-label="Каталог тегов" ref={box} onClose={()=>open(false)} onClick={e=>{if(e.target===box.current)box.current.close()}}>
       {opened&&<div className="library-body">
         <header><h2>Каталог тегов</h2>
@@ -720,7 +725,7 @@ function tagCompletions(index,text,pos){
   return matches.flat().slice(0,5);
 }
 
-function PromptInput({clear,label,value="",onChange,placeholder,rows=4,index,onAccept}){
+function PromptInput({warnings=[],clear,label,value="",onChange,placeholder,rows=4,index,onAccept}){
   const ref=useRef(null),menu=useRef(null),id=React.useId();
   const [caret,setCaret]=useState(null),[active,highlight]=useState(0);
   const close=()=>setCaret(null);
@@ -770,13 +775,17 @@ function PromptInput({clear,label,value="",onChange,placeholder,rows=4,index,onA
   }
   return <div className="text-field">
     <div className="field-caption"><label title="Подсказки от двух букв" htmlFor={id}>{label}</label>{clear}</div>
-    <textarea id={id} ref={ref} rows={rows} value={value} placeholder={placeholder}
+    <div className="prompt-layer">
+    <textarea onScroll={e=>{const overlay=e.target.nextElementSibling;if(overlay)overlay.scrollTop=e.target.scrollTop}} id={id} ref={ref} rows={rows} value={value} placeholder={placeholder}
       aria-autocomplete="list" aria-controls={hits.length?id+"-list":undefined}
       aria-activedescendant={hits.length?id+"-"+current:undefined}
       onBlur={close} onKeyDown={key} onClick={e=>refresh(e.target)}
       onKeyUp={e=>{if(["ArrowLeft","ArrowRight","Home","End"].includes(e.key))refresh(e.target)}}
       onChange={e=>{onChange(e.target.value);if(!e.nativeEvent.isComposing)refresh(e.target);else close()}}
       onCompositionEnd={e=>refresh(e.target)}/>
+    {warnings.length>0&&<div aria-hidden="true" className="prompt-overlay" ref={node=>{if(node&&ref.current){node.style.width=ref.current.clientWidth+"px";node.scrollTop=ref.current.scrollTop}}}>
+      {value.split(/(,)/).map((chunk,i)=>warnings.includes(normalTag(chunk))?<mark key={i}>{chunk}</mark>:chunk)}
+    </div>}</div>
     {hits.length>0&&createPortal(<div ref={menu} className="tag-suggest" id={id+"-list"} role="listbox" aria-label="Подсказки тегов">
       {hits.map((item,i)=><button key={item.tag} id={id+"-"+i} tabIndex={-1} role="option" aria-selected={current===i}
         onMouseDown={e=>e.preventDefault()} onClick={()=>accept(item)}>{item.label}<small>{item.tag}</small></button>)}
@@ -784,6 +793,51 @@ function PromptInput({clear,label,value="",onChange,placeholder,rows=4,index,onA
   </div>
 }
 
+const styles = [
+  ["Акварель","watercolor, translucent washes, soft edges","#efc199","#7dbfb7"],
+  ["Манга","monochrome, manga, screentone, ink lines","#fff","#34343e"],
+  ["Аниме","anime illustration, cel shading, clean lineart","#ffc288","#897adf"],
+  ["Ночь","cinematic lighting, neon reflections, night","#ec65c3","#182651"],
+  ["Пастель","pastel colors, diffuse light, soft shading","#ffe8db","#c2beef"],
+  ["Гравюра","engraving, crosshatching, detailed ink","#fee6ae","#614435"]
+];
+function CreativeTools({studio,pinTags}){
+  const {book,record,field,snapshot:d,send}=studio;
+  const [name,setName]=useState("");
+  const [parts,setParts]=useState(["","",""]);
+  const add=tags=>field("positive",[...new Set([...tags,...d.fields.positive.split(",")].map(x=>x.trim()).filter(Boolean))].join(", "));
+  const selected=[...d.loras.filter(x=>x.enabled),...d.autoMatches.map(x=>x.lora)];
+  const bundles=book.bundles||[];
+  return <details className="lora-picker"><summary>Стиль · внешность · наборы LoRA · история</summary>
+    <div className="flow">
+      <div className="style-library">{styles.map(([label,tags,sky,land],i)=><button key={label} title={tags} onClick={()=>add(tags.split(","))}>
+        <svg viewBox="0 0 120 62" aria-hidden="true"><rect width="120" height="62" fill={sky}/><circle cx={83} cy={20} r="12" fill="white"/>
+        <path d="M0 52L31 12 55 38 72 24 120 54V62H0Z" fill={land} opacity=".7"/><path d="M0 44Q43 69 120 32V62H0Z" fill={land}/>
+        {[1,5].includes(i)&&Array.from({length:24},(_,n)=><path key={n} stroke="white" opacity=".4" d={`M${n*6} 43l-14 20`}/>)}</svg>{label}</button>)}</div>
+      <small>Палитры стилей. Нажмите, чтобы добавить теги.</small>
+      <div className="inline">{["Волосы","Глаза и лицо","Одежда"].map((label,i)=><input key={label} className="stretch" aria-label={label} placeholder={label} value={parts[i]} onChange={e=>setParts(parts.map((x,j)=>i===j?e.target.value:x))}/>)}</div>
+      <button onClick={()=>{const tags=parts.join(",").split(",").map(x=>x.trim()).filter(Boolean);add(tags);pinTags(prev=>[...new Set([...prev,...tags])])}}>Закрепить внешность</button>
+      {d.characters.map(c=><button key={c.name} onClick={()=>{add(c.visual.split(","));if(c.lora)send("lora",[c.lora,"enabled",true])}}>Применить карточку · {c.name}</button>)}
+      <div className="inline"><input placeholder="Имя набора LoRA" maxLength={70} value={name} onChange={e=>setName(e.target.value)}/>
+      <button disabled={!name.trim()||!selected.length} onClick={()=>{record({bundles:[{name:name.trim(),items:selected,scale:d.loraScale},...bundles.filter(b=>b.name!==name.trim())]});setName("")}}>Сохранить набор</button></div>
+      {bundles.map(b=><div key={b.name} className="inline"><button onClick={()=>send("lora_bundle",b)}>{b.name} · {b.items.length}</button><button onClick={()=>record({bundles:bundles.filter(x=>x!==b)})}>Убрать</button></div>)}
+      <strong>Последние промпты</strong>
+      {(book.history||[]).map((item,i)=><button key={i} title={item.positive} onClick={()=>{pinTags([]);for(const [k,v] of Object.entries(item))field(k,v)}}>{item.positive.slice(0,90)}</button>)}
+    </div>
+  </details>
+}
+const normalTag=t=>t.trim().toLowerCase().replace(/^\(|:[\d.]+\)$/g,"").replaceAll("_"," ");
+function conflictTags(value,negative){
+  const norm=normalTag;
+  const tags=value.split(",").map(norm);
+  const excluded=new Set(negative.split(",").map(norm));
+  const result=new Set(tags.filter(x=>x&&excluded.has(x)));
+  for(const group of [["day","night"],["solo","2girls","2boys"],["monochrome","full color"],["standing","sitting","lying"],["open eyes","closed eyes"]]){
+    const hits=group.filter(t=>tags.includes(t));
+    if(hits.length>1)hits.forEach(t=>result.add(t));
+  }
+  return [...result];
+}
 function Generation({ studio, goTo }) {
   const data = studio.snapshot;
   const suggestionIndex=React.useMemo(()=>{
@@ -818,6 +872,13 @@ function Generation({ studio, goTo }) {
     }
   }
   const [pinned,pinTags]=useState([]);
+  const conflicts=conflictTags(data.fields.positive,data.fields.negative);
+  const [zoom,setZoom]=useState(1);
+  function remember(){
+    const {positive,negative,description}=data.fields;
+    if(positive.trim())studio.record({history:[{positive,negative,description},...(studio.book.history||[]).filter(x=>x.positive!==positive||x.negative!==negative)].slice(0,30)});
+    send("generate");
+  }
   useEffect(()=>pinTags([]),[data.adult]);
   useEffect(()=>{
     if(!pinned.length)return;
@@ -872,6 +933,8 @@ function Generation({ studio, goTo }) {
         {preset.width && size!==recommendedSize && data.resolutions.includes(recommendedSize) &&
           <button className="quiet" title="Изменить только размер изображения" onClick={()=>field("resolution",recommendedSize)}>Размер для сцены · {recommendedSize}</button>}
         {data.hardware?.vramTotal>0 && (data.fields.width*data.fields.height*data.fields.batch_size*data.fields.hires**2>1350000&&data.hardware.vramTotal<10000 || data.hardware.vramTotal-data.hardware.vram<800)&&<small>Возможна нехватка VRAM. Выбери «Экономия» или один кадр без второго прохода.</small>}
+        {data.architecture&&<small title="Грубая оценка для загрузки всех весов на GPU с запасом на рабочие буферы. Выгрузка в RAM, VAE и дополнительные сети меняют расход.">По заголовку · {data.architecture} · ориентир VRAM ≈ {(data.weightGiB+1+1.5*data.fields.width*data.fields.height*data.fields.batch_size*data.fields.hires**2/1048576).toFixed(1)} ГиБ</small>}
+        <CreativeTools studio={studio} pinTags={pinTags}/>
         <LoraPicker studio={studio} data={data} send={send} bridge={studio.bridge} />
         {(data.autoMatches.length>0 || data.loras.some(l=>l.enabled)) && data.loraScale>0 &&
           <div className="inline">
@@ -898,15 +961,24 @@ function Generation({ studio, goTo }) {
           <button disabled={data.promptBusy} onClick={() => send("compose")}>{data.promptBusy ? "Составляю…" : "Составить промпт"}</button>
           {data.adult && <button className="quiet" onClick={() => send("discuss")}>Обсудить</button>}
         </div>
-        <PromptInput clear={<><button className="quiet" onClick={undoPrompt}>↶ Отменить</button><button className="quiet" disabled={!data.fields.positive&&!data.fields.negative} onClick={()=>{pinTags([]);field("positive","");field("negative","")}}>Очистить оба промпта</button></>} onAccept={tag=>send("recent_tag",tag)} index={suggestionIndex} label="Позитивный промпт" placeholder="Теги качества добавляются автоматически для выбранной модели" value={data.fields.positive} onChange={(v) => field("positive", v)} />
+        <PromptInput warnings={conflicts} clear={<><button className="quiet" onClick={undoPrompt}>↶ Отменить</button><button className="quiet" disabled={!data.fields.positive&&!data.fields.negative} onClick={()=>{pinTags([]);field("positive","");field("negative","")}}>Очистить оба промпта</button></>} onAccept={tag=>send("recent_tag",tag)} index={suggestionIndex} label="Позитивный промпт" placeholder="Теги качества добавляются автоматически для выбранной модели" value={data.fields.positive} onChange={(v) => field("positive", v)} />
+        {!!conflicts.length&&<div className="inline">Проверьте сочетание {conflicts.map(tag=><mark key={tag}>{tag}</mark>)}</div>}
         <PromptInput index={suggestionIndex} label="Негативный промпт" placeholder="Что исключить из кадра" value={data.fields.negative} onChange={(v) => field("negative", v)} rows={2} />
         <details className="lora-picker"><summary>Закрепить и упорядочить теги · {pinned.length}</summary>
-          <small>Нажми для закрепления. Перетащи для изменения порядка.</small>
+          <small>Нажмите для закрепления, перетащите для сортировки. Shift + колесо меняет вес.</small>
           <div className="ordered-tags">{data.fields.positive.split(",").map((part,i)=>{
             const text=part.trim();
             if(!text)return null;
             const on=pinned.includes(text);
-            return <button key={i} draggable aria-pressed={on}
+            return <button key={i} draggable aria-pressed={on} onWheel={e=>{
+                if(!e.shiftKey)return;
+                const match=text.match(/^\((.+):([\d.]+)\)$/);
+                const weight=Math.max(.1,Math.min(2,Number(match?.[2]||1)+(e.deltaY<0 ? 0.1:-.1))).toFixed(1);
+                const bare=match?.[1]||text;
+                const changed=weight==="1.0"?bare:"("+bare+":"+weight+")";
+                if(on)pinTags(pinned.map(t=>t===text?changed:t));
+                field("positive",data.fields.positive.split(",").map((x,j)=>i===j?changed:x.trim()).join(", "));
+              }}
               onDragStart={e=>e.dataTransfer.setData("application/x-studio-index",String(i))}
               onDragOver={e=>e.preventDefault()} onDrop={e=>{
                 e.preventDefault();
@@ -925,7 +997,7 @@ function Generation({ studio, goTo }) {
       <PromptInspection inspection={data.inspection} send={send} />
       </div>
       <footer className="compose-footer">
-        <button className="primary" disabled={!data.fields.checkpoint} data-submit="true" onClick={() => send("generate")}>Сгенерировать</button>
+        <button className="primary" disabled={!data.fields.checkpoint} data-submit="true" onClick={remember}>Сгенерировать</button>
         <button className="quiet" hidden={!data.generationBusy&&!data.queue.length&&!data.promptBusy} title="Остановить текущую задачу и очистить очередь" onClick={() => send("cancel")}>Отмена</button>
         {data.pending > 0 && <span className="muted">В очереди {data.pending}</span>}
         {data.queuePaused && data.pending > 0 && <button onClick={() => send("resume_queue")}>Продолжить</button>}
@@ -944,8 +1016,12 @@ function Generation({ studio, goTo }) {
       </div>
       <div className="canvas">
         {preview ? <><img src={preview} alt="Результат генерации" />
-          <dialog className="image-viewer" ref={viewer} onClick={()=>viewer.current.close()}>
-            <img alt="Увеличенный результат" /><button>Закрыть · Esc</button>
+          <dialog className="image-viewer" ref={viewer} onClose={()=>setZoom(1)} onWheel={e=>{
+            const img=viewer.current.querySelector("img");
+            img.style.transformOrigin=(e.clientX/innerWidth*100)+"% "+(e.clientY/innerHeight*100)+"%";
+            setZoom(z=>Math.max(1,Math.min(6,z+(e.deltaY<0 ? 0.25:-.25))));
+          }} onClick={()=>viewer.current.close()}>
+            <img ref={node=>{if(node)node.style.transform="scale("+zoom+")"}} alt="Увеличенный результат" /><button>Закрыть · Esc</button>
           </dialog></> : <div className="blank mist-empty"><Cloud/><p>{data.generationBusy ? "Генерация кадра…" : "Здесь появится изображение"}</p>{!data.checkpoints.length && !data.generationBusy && <><p className="muted">Подключите ComfyUI и основную модель</p><button className="primary" onClick={()=>send("setup_page")}>Настроить генерацию</button></>}</div>}
       </div>
       {data.generationBusy && <progress max={data.progress[1] || 1} {...(data.progress[1] ? {value: Math.max(0, data.progress[0])} : {})} />}
@@ -1032,6 +1108,11 @@ function Roleplay({ studio, goTo }) {
         </div></details>}
         {studio.snapshot.adult && <Toggle label="Откровенный ролевой режим" checked={studio.snapshot.explicit} onChange={(value) => field("explicit", value)} />}
         <TextBox label="Контекст персонажей и мира" value={entry.context} placeholder="Имена, отношения, место и текущая сцена" rows={8} onChange={(v) => chat(slot, "context", v)} />
+        <details className="lora-picker"><summary>Состояние сцены и хронология</summary>
+          <textarea key={slot} rows={5} defaultValue={entry.scene} maxLength={4000} placeholder="Где и когда · одежда · отношения · цель" onBlur={e=>chat(slot,"scene",e.target.value)}/>
+          {entry.recap&&<p>{entry.recap}</p>}
+          {entry.history.slice(-20).map((turn,i)=>turn.role==="assistant"&&<p key={i}>№ {entry.count-Math.min(entry.history.length,20)+i+1} · {turn.content.slice(0,110)}</p>)}
+        </details>
         <details className="lora-picker"><summary>Долговременная память</summary>
           <div className="flow">
             <Toggle label="Обновлять и учитывать резюме" checked={entry.autoMemory} onChange={(v) => chat(slot,"autoMemory",v)} />
@@ -1058,6 +1139,8 @@ function Roleplay({ studio, goTo }) {
                 <button onClick={() => setEditing(null)}>Отмена</button>
               </> : <p>{turn.content}</p>}
               <div className="inline">
+                <button disabled={entry.busy||entry.memory.length+turn.content.length+1>4000} onClick={()=>chat(slot,"memory",[entry.memory,turn.content].filter(Boolean).join("\n"))}>В память</button>
+                {turn.role==="assistant"&&index===entry.count-1&&<button disabled={entry.busy} onClick={()=>chat(slot,"continue")}>Продолжить</button>}
                 <button disabled={entry.busy} onClick={() => setEditing({index,text:turn.content})}>Изменить</button>
                 <button disabled={entry.busy} onClick={() => chat(slot,"draw_turn",[index,""])}>Иллюстрировать до этой реплики</button>
                 {turn.role==="assistant" && index===entry.count-1 && index>0 && <button disabled={entry.busy} onClick={() => chat(slot,"regenerate",[index,""])}>Другой ответ</button>}
@@ -1176,17 +1259,31 @@ function Thumbnail({bridge, id}) {
 function Gallery({ studio, goTo }) {
   const { snapshot: data, send, field } = studio;
   const [selected, setSelected] = useState("");
+  const [cleaning, setCleaning] = useState(false);
+  const [marked, setMarked] = useState(() => new Set());
+  const markedRows = data.gallery.filter(row => marked.has(row.id));
+  const toggleMarked = (id) => setMarked(previous => {
+    const next = new Set(previous);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
   const [grid,setGrid] = useState(true);
   const [first,pin]=useState("");
   const [cut,setCut]=useState(50);
   const timed = data.gallery.filter(r => r.hasImage && typeof r.seconds === "number");
   const current = data.gallery.find((row) => row.id === selected);
+  const viewer=useRef(null);
+  const [large,enlarge]=useState(false),[magnification,magnify]=useState(1);
   const actions = [
     ["open", "Открыть"], ["favorite", current?.favorite ? "Убрать из избранного" : "В избранное"],
-    ["json", "Экспорт JSON"], ["repeat", "В генерацию"], ["delete", "Удалить"],
+    ["json", "Экспорт JSON"], ["repeat", "Восстановить параметры"], ["editor","В редактор"], ["delete", "Удалить"],
   ];
   return <>
-    <header className="page-title"><h1>Галерея</h1><button onClick={() => send("gallery_refresh")}>Обновить</button></header>
+    <header className="page-title"><h1>Галерея</h1><div className="inline">
+      <button onClick={() => send("gallery_refresh")}>Обновить</button>
+      <button aria-pressed={cleaning} onClick={() => {setCleaning(!cleaning);setMarked(new Set());}}>{cleaning ? "Выйти из выбора" : "Очистка"}</button>
+    </div></header>
     <section className="panel flow">
       <form className="inline" onSubmit={(event) => { event.preventDefault(); send("gallery_refresh"); }}>
         <input aria-label="Поиск по метаданным" className="stretch" value={data.galleryQuery} placeholder="Поиск по метаданным" onChange={(e) => field("galleryQuery", e.target.value)} />
@@ -1196,15 +1293,23 @@ function Gallery({ studio, goTo }) {
       <Select label="Порядок" options={[["Сначала новые", 0], ["Сначала старые", 1]]} value={data.gallerySort} onChange={(v) => field("gallerySort", Number(v))} />
       <div className="inline"><Toggle label="Сетка" checked={grid} onChange={setGrid} />
         {timed.length > 0 && <span className="muted">{timed.length} с замером · в среднем на пакет {(timed.reduce((sum,row) => sum + row.seconds,0)/timed.length).toFixed(1)} с</span>}</div>
+      {data.restoreWarning&&<p role="alert">{data.restoreWarning}</p>}
+      {current&&<div className="inline">Оценка {[1,2,3,4,5].map(n=><button key={n} aria-label={n+" из 5"} aria-pressed={n<=(studio.book.ratings?.[current.id]||0)} onClick={()=>studio.record({ratings:{...studio.book.ratings,[current.id]:n}})}>★</button>)}</div>}
+      {cleaning && <div className="gallery-cleanup inline">
+        <strong aria-live="polite">Выбрано: {markedRows.length}</strong>
+        <button disabled={!data.gallery.some(row=>!row.favorite)} onClick={()=>setMarked(new Set(data.gallery.filter(row=>!row.favorite).map(row=>row.id)))}>Выбрать все видимые без ★</button>
+        <button disabled={!markedRows.length} onClick={()=>setMarked(new Set())}>Снять выбор</button>
+        <button className="gallery-remove" disabled={!markedRows.length} onClick={()=>send("gallery_remove", markedRows.map(row=>row.id))}>Удалить выбранное…</button>
+      </div>}
       {data.gallery.length ? <div className={"gallery-list" + (grid ? " tiles" : "")}>
-        {data.gallery.map((row) => <button key={row.id} className="model-row gallery-row" aria-pressed={selected === row.id}
-          onClick={() => setSelected(row.id)} onDoubleClick={() => send("gallery_action", ["open", row.id])}>
+        {data.gallery.map((row) => <button key={row.id} className="model-row gallery-row" draggable={!cleaning} onDragStart={e=>e.dataTransfer.setData("application/x-studio-frame",row.id)} aria-pressed={cleaning ? marked.has(row.id) : selected === row.id}
+          onClick={() => cleaning ? toggleMarked(row.id) : setSelected(row.id)} onDoubleClick={cleaning ? undefined : () => send("gallery_action", ["open", row.id])}>
           {grid && row.hasImage && <Thumbnail id={row.id} bridge={studio.bridge} />}
           {grid && <small>Seed {row.seed} {row.seconds && " · " + row.seconds + " с"}</small>}
-          <strong>{row.favorite ? "★ " : ""}{row.checkpoint}</strong><span>{row.date} · {row.state}</span>
+          <strong>{cleaning && (marked.has(row.id) ? "☑ " : "☐ ")}{studio.book.ratings?.[row.id] ? studio.book.ratings[row.id]+"★ " : ""}{row.favorite ? "★ " : ""}{row.checkpoint}</strong><span>{row.date} · {row.state}</span>
         </button>)}
       </div> : <p className="muted">Изображения появятся здесь после генерации</p>}
-      <div className="inline">
+      {!cleaning && <div className="inline">
         <button disabled={!current?.hasImage&&!first} onClick={()=>pin(first?"":selected)}>{first?"Снять сравнение":"Закрепить для сравнения"}</button>
         {first&&<small>Выберите второй кадр</small>}
         {first&&current?.hasImage&&selected!==first&&data.gallery.some(r=>r.id===first)&&<div className="comparison">
@@ -1213,11 +1318,17 @@ function Gallery({ studio, goTo }) {
           </div>
           <input type="range" aria-label="Граница сравнения" value={cut} onChange={e=>setCut(Number(e.target.value))}/>
           <div className="compare-pair">{[first,selected].map(id=>{const r=data.gallery.find(x=>x.id===id);return <article key={id}><small>{r.checkpoint} · Seed {r.seed} · {r.seconds} с</small></article>})}</div></div>}
+        <button disabled={!current?.hasImage} onClick={()=>{magnify(1);enlarge(true);viewer.current.showModal()}}>Развернуть</button>
+        <dialog ref={viewer} className="full-frame" onClose={()=>enlarge(false)}>
+          <button onClick={()=>viewer.current.close()}>Закрыть · {Math.round(100*magnification)}%</button>
+          <div onWheel={e=>magnify(z=>Math.max(.5,Math.min(5,z+(e.deltaY<0 ? 0.2:-.2))))} style={{width:magnification*100+"%"}}>
+          {large&&current&&<Thumbnail bridge={studio.bridge} id={"full:"+current.id}/>}</div>
+        </dialog>
         {actions.map(([key, label]) => <button key={key} disabled={!current} onClick={() => {
           send("gallery_action", [key, current.id]);
-          if (key === "repeat") goTo("generation");
+
         }}>{label}</button>)}
-      </div>
+      </div>}
     </section>
   </>;
 }
@@ -1346,6 +1457,28 @@ function SetupPanel({ setup, send, archiveBusy, data, field }) {
   </section>;
 }
 
+function DiskSpace({data, send}) {
+  const [selected, setSelected] = useState([]);
+  const report = data.diskUsage;
+  const gib = bytes => (bytes / 1024 ** 3).toLocaleString("ru", {maximumFractionDigits: 2}) + " ГиБ";
+  const marked = report?.candidates.filter(row => selected.includes(row.name)) ?? [];
+  return <details className="panel flow">
+    <summary>Управление дисковым пространством</summary>
+    <div className="flow">
+      <button disabled={data.diskBusy} onClick={() => send("disk_scan")}>{data.diskBusy ? "Проверяю…" : "Проверить размер папок"}</button>
+      {report && <>
+        <strong>Свободно на диске · {gib(report.free)}</strong>
+        <dl>{report.groups.map(row => <div className="inline" key={row.name}><dt>{row.name}</dt><dd>{gib(row.bytes)}</dd></div>)}</dl>
+        <p>Для очистки доступны старые установщики, резервные копии приложения и тестовые установки. Выбранные файлы попадут в корзину Windows.</p>
+        <div className="gallery-list">{report.candidates.map(row => <Toggle key={row.name}
+          label={row.name + " · " + gib(row.bytes)} checked={selected.includes(row.name)}
+          onChange={checked => setSelected(previous => checked ? [...previous, row.name] : previous.filter(name => name !== row.name))}/>)}</div>
+        <button disabled={data.diskBusy || !marked.length} onClick={() => {send("disk_clean", marked.map(row => row.name));setSelected([]);}}>В корзину · {marked.length}</button>
+      </>}
+    </div>
+  </details>;
+}
+
 function Settings({ studio }) {
   const { snapshot: data, send } = studio;
   const [setup,setSetup] = useState(data.setupRevision>0?true:null);
@@ -1366,6 +1499,16 @@ function Settings({ studio }) {
       <button aria-pressed={!showSetup} onClick={() => setSetup(false)}>Основные</button>
       <button aria-pressed={showSetup} onClick={() => setSetup(true)}>Стартовая интеграция</button>
     </div>
+    <details className="panel flow"><summary>Навигация, масштаб и ресурсы</summary>
+      <div className="flow"><label>Масштаб · {studio.layout.scale||100}% <input type="range" min="75" max="140" step="5" value={studio.layout.scale||100} onChange={e=>studio.save({scale:Number(e.target.value)})}/></label>
+      <label><input type="checkbox" checked={!!studio.layout.home} onChange={e=>studio.save({home:e.target.checked})}/>Открывать обзор при запуске</label>
+      <strong>Показывать в меню</strong><div className="inline">{Object.entries(pages).filter(([k])=>k!=="settings").map(([k,v])=><label key={k}><input type="checkbox" checked={!studio.layout.hidden?.includes(k)} onChange={e=>{const old=studio.layout.hidden||[];studio.save({hidden:e.target.checked?old.filter(x=>x!==k):[...old,k]})}}/>{v}</label>)}</div>
+      <label><input type="checkbox" checked={!!studio.layout.recover} onChange={e=>studio.save({recover:e.target.checked})}/>При сбое перезапустить свой движок один раз за сеанс</label>
+      <label><input type="checkbox" checked={!!studio.layout.autoFree} onChange={e=>studio.save({autoFree:e.target.checked})}/>Выгрузить модели ComfyUI после очереди (следующий запуск медленнее)</label>
+      <Resources stats={data.hardware}/><button onClick={()=>send("measure")}>Измерить нагрузку сейчас</button>
+      <label><input type="checkbox" checked={data.monitorGpu} onChange={e=>send("monitor_gpu",e.target.checked)}/>Обновлять каждые 5 секунд</label></div>
+    </details>
+    <DiskSpace data={data} send={send}/>
     {showSetup && data.integration ? <SetupPanel data={data} field={studio.field} setup={data.integration} send={send} archiveBusy={data.archiveBusy} /> : <section className="panel flow">
       <div className="grid-pair">
         {data.preferences.map((entry) => {
@@ -1471,7 +1614,7 @@ function Projects({ studio }) {
     ["weights", "Включить веса карточек и рецептов из папки моделей"],
   ];
   return <>
-    <header className="page-title"><div><h1>Проект</h1><p>{data.adult ? "Рабочее пространство 18+" : "Рабочее пространство SFW"}</p></div></header>
+    <header className="page-title"><div><h1>Шаблоны</h1><p>{data.adult ? "Рабочее пространство 18+" : "Рабочее пространство SFW"}</p></div></header>
     <div className="model-grid">
       <section className="panel flow">
         <h2>Карточки персонажей</h2>
@@ -1561,6 +1704,16 @@ function App() {
   const notices=useRef(null);
   const [read,setRead]=useState("");
   const latest=data?.completed[0]?.join("/")||"";
+  const palette=useRef(null), previous=useRef(null);
+  const [query,search]=useState(""), [toast,notify]=useState(false);
+  useEffect(()=>{
+    if(!data)return;
+    const before=previous.current;
+    previous.current={latest,adult:data.adult};
+    notify(Boolean(before&&before.adult===data.adult&&latest&&latest!==before.latest));
+    const timer=setTimeout(()=>notify(false),4000);
+    return ()=>clearTimeout(timer);
+  },[latest,data?.adult]);
   function goTo(section) {
     if(Object.hasOwn(pages,section) && section!==view) studio.send("page",section);
   }
@@ -1597,7 +1750,7 @@ function App() {
   useEffect(()=>{
     function key(e){
       if(e.repeat || e.isComposing || document.querySelector("dialog[open]"))return;
-      if(e.ctrlKey && e.code==="KeyK" && document.querySelector(".tag-launch")){e.preventDefault();document.querySelector(".tag-launch").click()}
+      if(e.ctrlKey && !e.shiftKey && e.code==="KeyK"){search("");palette.current.showModal()} else if(e.ctrlKey && e.code==="KeyK" && document.querySelector(".tag-launch")){e.preventDefault();document.querySelector(".tag-launch").click()}
       else if(e.ctrlKey && e.code==="KeyB")studio.save({compact:!compact});
       else if(e.ctrlKey && e.shiftKey && e.code==="KeyF" && view==="roleplay") studio.save({focus:!focus});
       else if(e.ctrlKey && e.key==="Enter" && ["generation","roleplay"].includes(view)) document.querySelector("[data-submit]")?.click();
@@ -1612,11 +1765,24 @@ function App() {
   if(!data)return <div className="loading">Открываю Sad0Loje SoftDev…</div>;
   const theme=data.theme==="light"?"Тёмная тема":"Светлая тема";
   return <div className={"workspace"+(compact?" compact":"")+(view==="generation"&&studio.layout.zen?" zen":"")}>
+    {toast&&<button className="done-toast" role="status" onClick={()=>{notify(false);goTo("gallery")}}>Кадр готов · В галерею →</button>}
+    <dialog ref={palette} className="notices">
+      <div className="inline"><input autoFocus className="stretch" placeholder="Раздел, модель, персонаж или промпт" value={query} onChange={e=>search(e.target.value)}/><button onClick={()=>palette.current.close()}>Закрыть</button></div>
+      <div className="flow">{[...Object.entries(pages).map(([k,v])=>[v,()=>goTo(k)]),
+        ...data.characters.map(c=>["Персонаж · "+c.name,()=>goTo("project")]),
+        ...data.checkpoints.map(n=>["Выбрать · "+n,()=>{studio.field("checkpoint",n);goTo("generation")}]),
+        ...(studio.book.history||[]).map(h=>["Промпт · "+h.positive,()=>{Object.entries(h).forEach(([k,v])=>studio.field(k,v));goTo("generation")}])]
+        .filter(([name])=>name.toLowerCase().includes(query.trim().toLowerCase())).slice(0,40).map(([name,fn],i)=><button key={i} onClick={()=>{palette.current.close();fn()}}>{name.slice(0,130)}</button>)}</div>
+    </dialog>
     <aside className="sidebar">
+      <button title="Поиск · Ctrl+K" onClick={()=>{search("");palette.current.showModal()}}>⌕ <span>Поиск · Ctrl+K</span></button>
       <div className="brand"><div className="mark"><Cloud/></div><div>Sad0Loje<br/><strong>SoftDev</strong></div></div>
       <button title="Боковое меню · Ctrl+B" aria-label="Боковое меню" aria-expanded={!compact} onClick={()=>studio.save({compact:!compact})}><Icon name="menu"/><span>Свернуть</span></button>
       <nav aria-label="Разделы">
-        {Object.entries(pages).map(([key,label],i)=><button key={key} aria-label={label} title={label+" · Alt+"+(i+1)} aria-current={key===view?"page":undefined} onClick={()=>goTo(key)}><Icon name={key}/><span>{label}</span></button>)}
+        {Object.entries(pages).map(([key,label],i)=>!studio.layout.hidden?.includes(key)&&<button key={key}
+        onDragOver={e=>{if(["editor","generation"].includes(key)&&e.dataTransfer.types.includes("application/x-studio-frame"))e.preventDefault()}}
+        onDrop={e=>{const id=e.dataTransfer.getData("application/x-studio-frame");if(id&&["editor","generation"].includes(key)){e.preventDefault();studio.send("gallery_action",[key==="editor"?"editor":"repeat",id])}}}
+        aria-label={label} title={label+" · Alt+"+(i+1)} aria-current={key===view?"page":undefined} onClick={()=>goTo(key)}>{key==="home"?"⌂":<Icon name={key}/>}<span>{label}</span></button>)}
       </nav>
       <div className="sidebar-bottom">
         <button title="Уведомления" aria-label="Уведомления" className={latest && latest!==read?"unread":""} onClick={()=>{setRead(latest);notices.current.showModal()}}><Icon name="bell"/><span>Уведомления</span></button>
@@ -1637,10 +1803,19 @@ function App() {
     <main className="area">
       <div className="scroller" ref={content}>
       <div key={view} className={"content route"+(view==="generation"?" generation-layout":view==="roleplay"?" chat-layout":"")}>
+        {view==="home"&&<section className="panel flow">
+          <h2>Продолжить работу</h2><div className="inline"><button className="primary" onClick={()=>goTo("generation")}>Новый кадр</button><button onClick={()=>goTo("project")}>Шаблоны · {data.characters.length} персонажей</button></div>
+          {!!data.archives.length&&<strong>Недавние архивы проектов</strong>}
+          {data.archives.map((name,i)=><button key={i} onClick={()=>studio.send("archive_folder",i)}>{name} · Открыть папку</button>)}
+          {data.series.slice(-3).map((scene,i)=><button key={i} onClick={()=>goTo("project")}>{scene.slice(0,120)}</button>)}
+          <h2>Кадры из текущей выборки галереи</h2><small>Нажмите, чтобы восстановить настройки без запуска генерации</small>
+          {data.restoreWarning&&<p role="alert">{data.restoreWarning}</p>}
+          <div className="style-library">{data.gallery.filter(r=>r.hasImage).slice(0,9).map(r=><button key={r.id} onClick={()=>studio.send("gallery_action",["repeat",r.id])}><Thumbnail bridge={studio.bridge} id={r.id}/>{r.date}</button>)}</div>
+        </section>}
         {view === "generation" && <Generation key={String(data.adult)+":"+data.promptTransfer} studio={studio} goTo={goTo} />}
         {view === "roleplay" && <Roleplay key={data.adult} studio={studio} goTo={goTo} />}
         {view === "models" && <Models studio={studio} />}
-        {view === "gallery" && <Gallery studio={studio} goTo={goTo} />}
+        {view === "gallery" && <Gallery key={data.adult} studio={studio} goTo={goTo} />}
         {view === "editor" && <Editor studio={studio} goTo={goTo} />}
         {view === "settings" && <Settings key={data.setupRevision} studio={studio} />}
         {view === "web" && <References studio={studio} />}

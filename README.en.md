@@ -1,6 +1,8 @@
 # Sad0Loje SoftDev
 
-For the offline Windows bundle, keep Setup.exe and every .bin part together. Run Setup.exe, place full image checkpoints in models/checkpoints and standalone Chat/Instruct GGUF files in models/gguf. Use the first-run panel to refresh models or restart the app. ComfyUI with embedded Python and llama.cpp are bundled in Full only. Weights and GPU drivers are not included. See [build instructions](docs/BUILD-FULL.md).
+[Download Windows x64 installer · 1.0.0](https://github.com/S0Luten/AI_Soft_Dev/releases/download/v1.0.0/LocalAIStudio_Setup_v1.0.0_x64.exe)
+
+The standard setup installs the app and creates folders for optional engines and models. For the optional offline bundle, keep Setup.exe and every .bin part together. Run Setup.exe, place full image checkpoints in models/checkpoints and standalone Chat/Instruct GGUF files in models/gguf. Use the first-run panel to refresh models or restart the app. ComfyUI with embedded Python and llama.cpp are bundled in Full only. Weights and GPU drivers are not included. See [build instructions](docs/BUILD-FULL.md).
 
 Sad0Loje SoftDev is a native Windows app for SDXL through a local ComfyUI instance. Use English or Russian descriptions with Ollama or edit prompts directly. The app supports chained LoRAs, sequential batches, PNG metadata, SQLite history, img2img, inpainting and model-based upscaling.
 

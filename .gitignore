@@ -38,3 +38,4 @@ htmlcov/
 *.7z
 .idea/
 .vscode/
+/docs/LORA.ru.csv

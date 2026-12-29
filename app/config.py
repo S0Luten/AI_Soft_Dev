@@ -83,6 +83,21 @@ COMFY_MODEL_DIRS = (
 )
 
 
+def packaged_comfy_dir(root: Path) -> Path:
+    engines = root / "engines"
+    original = engines / "ComfyUI"
+    for folder in (
+        original,
+        engines / "ComfyUI-package" / "ComfyUI_windows_portable",
+        engines / "ComfyUI-package",
+    ):
+        if (folder / "ComfyUI" / "main.py").is_file() and (
+            folder / "python_embeded" / "python.exe"
+        ).is_file():
+            return folder
+    return original
+
+
 def workspace_defaults(root: Path) -> Settings:
     data = root / "studio-data"
     return Settings(
@@ -90,7 +105,7 @@ def workspace_defaults(root: Path) -> Settings:
         database=data / "library.sqlite3",
         logs=data / "logs",
         cache=data / "cache",
-        comfy_dir=root / "engines" / "ComfyUI",
+        comfy_dir=packaged_comfy_dir(root),
         ollama_exe=root / "engines" / "Ollama" / "ollama.exe",
         comfy_models=root / "models",
         ollama_models=root / "models" / "ollama",
@@ -115,6 +130,17 @@ def load_settings(path: Path, defaults: Settings) -> Settings:
     for key in PATH_SETTINGS:
         if isinstance(data.get(key), str) and data[key]:
             data[key] = (path.resolve().parent / data[key]).resolve()
+    if (
+        defaults.comfy_dir
+        and data.get("comfy_dir")
+        == (
+            defaults.comfy_dir.parents[1] / "ComfyUI"
+            if defaults.comfy_dir.name == "ComfyUI_windows_portable"
+            else defaults.comfy_dir.parent / "ComfyUI"
+        )
+        and not (data["comfy_dir"] / "ComfyUI" / "main.py").is_file()
+    ):
+        data["comfy_dir"] = defaults.comfy_dir
     return Settings.model_validate(defaults.model_dump() | data)
 
 
