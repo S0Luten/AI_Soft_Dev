@@ -8,6 +8,43 @@
 
 [Инструкция по установке](docs/INSTALL.ru.md) · [Модели и папки](MODELS.md) · [Вариант сборки с движками](docs/BUILD-FULL.md) · [Релизы](https://github.com/S0Luten/AI_Soft_Dev/releases)
 
+## Куда класть модели и дополнения
+
+Откройте папку с `LocalAIStudio.exe`. Все пути ниже отсчитываются от неё и действуют при стандартных настройках. Если папки нет, создайте её. У checkpoint, LoRA и VAE часто одинаковое расширение `.safetensors`. Смотрите **тип модели** на странице скачивания.
+
+| Папка | Что сюда класть | Примеры файлов |
+|---|---|---|
+| `models/gguf/` | Текстовые модели для llama.cpp | `hydra-rp-ru.gguf`, `qwen2.5-0.5b-instruct-q4_k_m.gguf` |
+| `models/checkpoints/` | Полные графические модели SD 1.x и SDXL, включая Pony, Illustrious, NoobAI и Jankun | `sd_xl_base_1.0.safetensors`, `Illustrious-XL-v1.0.safetensors`, `NoobAI-XL-Vpred-v1.0.safetensors` |
+| `models/diffusion_models/` | Основные веса Anima | `anima-turbo-v1.0.safetensors` |
+| `models/text_encoders/` | Текстовый энкодер Anima | `qwen_3_06b_base.safetensors` |
+| `models/vae/` | Декодер Anima или отдельный совместимый VAE | `qwen_image_vae.safetensors` |
+| `models/loras/` | Дополнения для персонажей, стилей и поз | `style_sdxl.safetensors` |
+| `models/embeddings/` | Эмбеддинги для промптов | `ZSA_IL_POS_V2.safetensors` |
+| `models/controlnet/` | Модели управления позой или контурами | `controlnet_openpose_sdxl.safetensors` |
+| `models/upscale_models/` | Модели повышения разрешения | `RealESRGAN_x4plus_anime_6B.pth` |
+| `models/ollama/` | Хранилище, которым управляет запущенная через Studio Ollama | `blobs/`, `manifests/` |
+
+### Пример установки с Hydra, SDXL и Anima
+
+```text
+Sad0Loje SoftDev/
+├── LocalAIStudio.exe
+├── engines/
+└── models/
+    ├── gguf/hydra-rp-ru.gguf
+    ├── checkpoints/sd_xl_base_1.0.safetensors
+    ├── diffusion_models/anima-turbo-v1.0.safetensors
+    ├── text_encoders/qwen_3_06b_base.safetensors
+    └── vae/qwen_image_vae.safetensors
+```
+
+- **Для чата с Hydra** достаточно llama.cpp и одного GGUF. В `models/ollama` вручную копировать GGUF не нужно.
+- **Для SDXL** нужны ComfyUI и один полный checkpoint. LoRA и ControlNet выбирайте под архитектуру основной модели.
+- **Для Anima** нужны ComfyUI и три последних файла из примера. Сохраните точные имена энкодера и VAE. Если установщик уже скачал их, добавьте только основные веса. Если Anima уже лежит в `checkpoints`, дублировать её не нужно.
+
+После копирования перезапустите Studio и нажмите **«Проверить движки»**. Текстовую модель выберите в ролевом чате, графическую — в разделе **«Генерация»**.
+
 ## Hydra для ролевого чата на русском
 
 [Скачать Hydra RP RU 12B · Q4_K_M · 7,48 ГБ](https://huggingface.co/limloop/MN-12B-Hydra-RP-RU-GGUF/resolve/7a11c680fccfda789be8201e41e5d2ed6c3c95e8/MN-12B-Hydra-RP-RU.Q4_K_M.gguf) · [Страница модели](https://huggingface.co/limloop/MN-12B-Hydra-RP-RU-GGUF)

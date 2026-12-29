@@ -4,6 +4,43 @@
 
 The standard setup installs the app and creates folders for optional engines and models. For the optional offline bundle, keep Setup.exe and every .bin part together. Run Setup.exe, place full image checkpoints in models/checkpoints and standalone Chat/Instruct GGUF files in models/gguf. Use the first-run panel to refresh models or restart the app. ComfyUI with embedded Python and llama.cpp are bundled in Full only. Weights and GPU drivers are not included. See [build instructions](docs/BUILD-FULL.md).
 
+## Where to put model files
+
+Start in the folder containing `LocalAIStudio.exe`. These are the default paths. Create missing folders if needed. Many file types share the `.safetensors` extension, so check the model type on the download page.
+
+| Folder | Contents | Example files |
+|---|---|---|
+| `models/gguf/` | Text models for llama.cpp | `hydra-rp-ru.gguf`, `qwen2.5-0.5b-instruct-q4_k_m.gguf` |
+| `models/checkpoints/` | Full SD 1.x and SDXL checkpoints including Pony, Illustrious, NoobAI and Jankun | `sd_xl_base_1.0.safetensors`, `Illustrious-XL-v1.0.safetensors`, `NoobAI-XL-Vpred-v1.0.safetensors` |
+| `models/diffusion_models/` | Anima diffusion weights | `anima-turbo-v1.0.safetensors` |
+| `models/text_encoders/` | Anima text encoder | `qwen_3_06b_base.safetensors` |
+| `models/vae/` | Anima decoder or compatible standalone VAE | `qwen_image_vae.safetensors` |
+| `models/loras/` | Character, style and pose adapters | `style_sdxl.safetensors` |
+| `models/embeddings/` | Prompt embeddings | `ZSA_IL_POS_V2.safetensors` |
+| `models/controlnet/` | Pose or edge guidance models | `controlnet_openpose_sdxl.safetensors` |
+| `models/upscale_models/` | Upscaling models | `RealESRGAN_x4plus_anime_6B.pth` |
+| `models/ollama/` | Storage managed by Ollama when launched by Studio | `blobs/`, `manifests/` |
+
+### Example setup with Hydra, SDXL and Anima
+
+```text
+Sad0Loje SoftDev/
+├── LocalAIStudio.exe
+├── engines/
+└── models/
+    ├── gguf/hydra-rp-ru.gguf
+    ├── checkpoints/sd_xl_base_1.0.safetensors
+    ├── diffusion_models/anima-turbo-v1.0.safetensors
+    ├── text_encoders/qwen_3_06b_base.safetensors
+    └── vae/qwen_image_vae.safetensors
+```
+
+- **Hydra** requires llama.cpp and one GGUF file. Keep raw GGUF files out of Ollama storage.
+- **SDXL** requires ComfyUI and a full checkpoint. Optional adapters must match the base model.
+- **Anima** uses the last three files in the tree. Keep the encoder and VAE filenames unchanged. If the installer downloaded them, add only the main weights. Anima weights already in `checkpoints` do not need a second copy.
+
+Restart Studio and refresh the engine list. Select the text model in chat and the image model in Generation.
+
 ## Hydra for Russian roleplay
 
 [Download Hydra RP RU 12B · Q4_K_M · 7.48 GB](https://huggingface.co/limloop/MN-12B-Hydra-RP-RU-GGUF/resolve/7a11c680fccfda789be8201e41e5d2ed6c3c95e8/MN-12B-Hydra-RP-RU.Q4_K_M.gguf) · [Model page](https://huggingface.co/limloop/MN-12B-Hydra-RP-RU-GGUF)
