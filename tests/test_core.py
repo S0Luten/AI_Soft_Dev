@@ -156,3 +156,37 @@ def test_prompt_defaults_are_idempotent_and_preserve_explicit_style():
     assert "correct anatomy" in positive
     assert negative.count("low_quality") == 1 and "low quality" not in negative
     assert apply_defaults(positive, negative, "sdxl") == (positive, negative)
+
+
+def test_adaptive_negative_after_clear_and_change():
+    from app.prompt_defaults import apply_defaults, automatic_negative
+
+    assert "bad feet" in automatic_negative("(full_body:1.2)", "Anima")
+    assert "bad feet" not in automatic_negative("", "Anima")
+    assert "bad hands" in automatic_negative("", "Anima")
+    assert "score_4" in automatic_negative("", "ponyDiffusionV6XL")
+    assert "blurry" not in automatic_negative("blurry", "Anima")
+    _, negative = apply_defaults("portrait", "custom, distorted_face", "NoobAI")
+    assert "custom" in negative and "misaligned eyes" in negative
+    assert "distorted face" not in negative
+
+
+def test_pair_terms_preserve_roles():
+    from app.terminology import pair_terms
+
+    assert (
+        pair_terms("futa-female, FUTA_MALE, фута/фута")
+        == "futa with female, futa with male, futa with futa"
+    )
+    assert (
+        pair_terms("male on futa, female on futa, strap-on")
+        == "male on futa, female on futa, strap-on"
+    )
+
+
+def test_adult_character_terms():
+    from app.terminology import visual_archetypes
+
+    assert visual_archetypes("Фембой и томбой") == "adult femboy и adult tomboy"
+    assert visual_archetypes("с фембоем") == "с adult femboy"
+    assert visual_archetypes("томбои") == "adult tomboys"

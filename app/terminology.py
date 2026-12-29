@@ -10,6 +10,12 @@ INTIMATE_GUIDANCE = (
     "Distinguish anal from vaginal penetration. Anatomy or a toy alone does not imply use. "
     "Preserve who acts and who receives. Do not infer gender from anatomy. "
     "Use male masturbation or female masturbation only when specified. "
+    "касание ануса = touching anus, палец в анусе = finger in anus, римминг = anilingus, "
+    "трёт клитор = clitoral rubbing, пальцы у входа = fingers at vaginal entrance, "
+    "раздвигает половые губы = spreading labia, прикрывает киску = covering pussy, "
+    "ласки через бельё = rubbing through panties, анальная мастурбация = anal masturbation. "
+    "Distinguish on, near, through clothing, inside, inserting and removing. Respect negations, "
+    "finger counts and self vs partner actions. Never infer penetration from touch or focus. "
     "For one adult use solo. На четвереньках alone means all fours, not partner sex. "
 )
 
@@ -100,3 +106,33 @@ def glossary(text: str = "") -> str:
         for target, russian_context, _ in senses
     ]
     return "\n".join(lines)
+
+
+def pair_terms(text: str) -> str:
+    """Expand pairing shorthand without assigning active or passive roles."""
+    labels = {
+        "female": "futa with female",
+        "женщина": "futa with female",
+        "девушка": "futa with female",
+        "male": "futa with male",
+        "мужчина": "futa with male",
+        "парень": "futa with male",
+        "futa": "futa with futa",
+        "фута": "futa with futa",
+        "футанари": "futa with futa",
+    }
+    return re.sub(
+        r"\b(?:futa|фута(?:нари)?)\s*[-–—_/]\s*(" + "|".join(labels) + r")\b",
+        lambda m: labels[m[1].casefold()],
+        text,
+        flags=re.I,
+    )
+
+
+def visual_archetypes(text: str) -> str:
+    """Normalize character descriptions without assuming roles or anatomy."""
+    text = re.sub(r"\bфем[ -]?бо(?:й|я|ю|ем|е)\b", "adult femboy", text, flags=re.I)
+    text = re.sub(r"\bтом[ -]?бо(?:й|я|ю|ем|е)\b", "adult tomboy", text, flags=re.I)
+    text = re.sub(r"\bфем[ -]?бо(?:и|ев|ями|ям|ях)\b", "adult femboys", text, flags=re.I)
+    text = re.sub(r"\bтом[ -]?бо(?:и|ев|ями|ям|ях)\b", "adult tomboys", text, flags=re.I)
+    return text

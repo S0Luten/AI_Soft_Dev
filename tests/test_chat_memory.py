@@ -67,3 +67,17 @@ def test_delete_chat_keeps_neighbors_and_replaces_last(tmp_path):
     assert store.delete_chat(3) == 1
     fresh = store.delete_chat(1)
     assert fresh > 3 and store.slots() == [fresh] and not store.history(fresh)
+
+
+def test_long_recall_isolated(tmp_path):
+    store = RoleplayStore(tmp_path / "library.db")
+    store.append_turn(1, "Спрятала компас в сундуке", "Хорошо")
+    store.append_turn(2, "Компас в шкафу", "Нет")
+    with store.connection() as db:
+        db.executemany(
+            "INSERT INTO messages(slot,role,content) VALUES(1,'user',?)", [("другое",)] * 520
+        )
+    hits = store.recall(1, "Где компас?")
+    assert len(hits) == 1 and "сундуке" in hits[0]
+    store.append_turn(1, "нашла компас", "Да")
+    assert len(store.recall(1, "компас", 0)) == 2

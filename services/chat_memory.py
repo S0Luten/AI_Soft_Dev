@@ -25,11 +25,11 @@ def lore_context(memory, history, message):
 
 
 class Recap(BaseModel):
-    events: str = Field(max_length=420)
-    relationships: str = Field(max_length=250)
-    emotions: str = Field(max_length=180)
+    events: str = Field(max_length=2000)
+    relationships: str = Field(max_length=1000)
+    emotions: str = Field(max_length=600)
 
-    scene: str = Field(default="", max_length=240)
+    scene: str = Field(default="", max_length=1000)
 
     def render(self):
         return "\n".join(
@@ -49,16 +49,23 @@ async def update_recap(store, slot, client, model, tokens, cpu):
     rows = store.pending(slot, cursor)
     if len(rows) < 12 or tokens < 3072:
         return previous
-    budget = (tokens - 1000) * 2 // 3 - len(previous)
+    limit = min(1600, tokens // 5)
+    room = (tokens - limit - 550) * 2 // 3
+    previous = previous[: room // 2]
+    budget = room - len(previous)
     if budget < 300:
         return previous
     batch = []
     for mid, role, content in rows:
         if len(content) + 30 > budget and batch:
             break
-        batch.append((role, content[:budget]))
+        if len(content) > budget:
+            content = content[: budget // 2] + "…" + content[-(budget // 2) :]
+        batch.append((role, content))
         cursor = mid
         budget -= len(content) + 30
+        if budget < 60:
+            break
     answer = await client.chat(
         model,
         "Summarize fictional dialogue in Russian. Merge prior memory with new facts. "
@@ -73,7 +80,7 @@ async def update_recap(store, slot, client, model, tokens, cpu):
         ],
         cpu=cpu,
         schema=Recap.model_json_schema(),
-        options={"num_ctx": tokens, "temperature": 0.15, "num_predict": 500},
+        options={"num_ctx": tokens, "temperature": 0.15, "num_predict": limit},
     )
     summary = Recap.model_validate_json(answer).render()
     if not summary:

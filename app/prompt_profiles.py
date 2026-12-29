@@ -43,6 +43,15 @@ class PromptProfile:
         )
 
 
+def xl_tag_family(checkpoint: str) -> str:
+    name = checkpoint.replace(chr(92), "/").rsplit("/", 1)[-1].casefold()
+    if name.startswith("ill_") or "illustrious" in name:
+        return "Illustrious XL"
+    if "janku" in name or "noob" in name:
+        return "NoobAI XL"
+    return ""
+
+
 def prompt_profile(checkpoint: str, tags: bool = False) -> PromptProfile:
     if is_pony(checkpoint):
         return PromptProfile(
@@ -80,13 +89,17 @@ def prompt_profile(checkpoint: str, tags: bool = False) -> PromptProfile:
             "Put the most important details first. Omit checkpoint-specific score, source and rating tags.",
             12,
         )
-    if any(key in checkpoint.casefold() for key in ("janku", "noob", "illustrious")):
+    if xl_tag_family(checkpoint):
         return PromptProfile(
-            "Illustrious XL" if "illustrious" in checkpoint.casefold() else "NoobAI XL",
+            xl_tag_family(checkpoint),
             "Use concise English Danbooru tags, subject count and names first, then visible attributes, pose, framing and setting. No Pony score or source tags.",
             24,
         )
-    name = "SDXL Base" if is_sdxl_base(checkpoint) else "Stable Diffusion (generic)"
+    name = "Stable Diffusion (generic)"
+    if is_sdxl_base(checkpoint):
+        name = "SDXL Base"
+    elif checkpoint.casefold().startswith("sdxl_"):
+        name = "SDXL"
     return PromptProfile(
         name,
         "Describe the main subject and composition. Use plain visual words and omit "
@@ -142,7 +155,48 @@ def is_sdxl_base(checkpoint: str) -> bool:
     return bool(re.match(r"^(sd[_ -]?xl|stable[_ -]?diffusion[_ -]?xl)[_ -]+base", name))
 
 
+# Match distinctive release names even when the owner adds a local prefix.
+# Values: steps, guidance, sampler, noise schedule, orientation.
+RENDER_DEFAULTS = {
+    "animagine-xl-4.0-opt": (28, 5.0, "euler_ancestral", "normal", "portrait"),
+    "pornmaster-base-v1-bf16": (32, 4.0, "er_sde", "simple", "portrait"),
+    "truehentai-v2": (32, 4.5, "euler_ancestral", "simple", "portrait"),
+    "rinfanime7030": (30, 4.0, "er_sde", "simple", "portrait"),
+    "fn-moment-v5": (34, 4.0, "er_sde", "simple", "landscape"),
+    "silvermoonmix-v2.3-int8": (24, 3.0, "euler_ancestral", "simple", "portrait"),
+    "terra rising unity 3.0 turbo": (12, 2.5, "euler_ancestral", "normal", "landscape"),
+    "novafurryamv7029b": (32, 4.0, "er_sde", "simple", "square"),
+    "pornmaster-v5-vae": (28, 5.0, "euler_ancestral", "normal", "portrait"),
+    "unholydesiremix-v9": (30, 5.0, "dpmpp_2m", "karras", "portrait"),
+    "novafurryilv18a": (28, 5.5, "euler_ancestral", "normal", "square"),
+    "noobai-xl-vpred-v1.0": (30, 4.5, "euler", "sgm_uniform", "portrait"),
+    "perfectrsbmixnaiv2.1.1": (28, 5.0, "euler_ancestral", "normal", "portrait"),
+    "janku v7.777": (28, 4.0, "euler", "normal", "portrait"),
+    "jankun v-pred fixed": (30, 4.5, "euler", "sgm_uniform", "portrait"),
+    "furrydreamsv4": (28, 5.5, "dpmpp_2m", "karras", "square"),
+}
+
+
+def release_profile(checkpoint: str):
+    filename = checkpoint.replace(chr(92), "/").rsplit("/", 1)[-1].casefold()
+    return next((preset for key, preset in RENDER_DEFAULTS.items() if key in filename), None)
+
+
 def generation_preset(checkpoint: str) -> dict[str, int | float | str]:
+    if profile := release_profile(checkpoint):
+        steps, cfg, sampler, scheduler, orientation = profile
+        width, height = {"portrait": (832, 1216), "landscape": (1216, 832), "square": (1024, 1024)}[
+            orientation
+        ]
+        return dict(
+            width=width,
+            height=height,
+            steps=steps,
+            cfg=cfg,
+            sampler=sampler,
+            scheduler=scheduler,
+            vae="",
+        )
     if is_noob_vpred(checkpoint):
         return {
             "width": 832,
@@ -174,7 +228,7 @@ def generation_preset(checkpoint: str) -> dict[str, int | float | str]:
             scheduler="simple",
             vae="",
         )
-    if any(key in checkpoint.casefold() for key in ("janku", "noob", "illustrious")):
+    if xl_tag_family(checkpoint):
         return dict(
             width=832,
             height=1216,

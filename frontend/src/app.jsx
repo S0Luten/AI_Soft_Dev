@@ -293,7 +293,7 @@ function RenderOptions({ data, send, field, studio }) {
   ];
   return <section className="editor flow">
     <h2>Графическая модель и рендер</h2>
-    <div className="inline">{[["eco","Экономия"],["balanced","Баланс"],["quality","Качество"]].map(([id,label])=><button key={id} onClick={()=>field("performance",id)}>{label}</button>)}<button disabled={data.generationBusy} onClick={()=>send("release_vram")}>Выгрузить модели ComfyUI</button></div>
+    <div className="inline">{[["eco","Экономия"],["balanced","Профиль модели"],["quality","Больше шагов"]].map(([id,label])=><button key={id} onClick={()=>field("performance",id)}>{label}</button>)}<button disabled={data.generationBusy} onClick={()=>send("release_vram")}>Выгрузить модели ComfyUI</button></div>
     <ParameterHelp entries={[
       ["Checkpoint", "Графическая модель задаёт базовый стиль, сильные стороны, подходящий размер кадра и совместимость LoRA. Выбирай LoRA, обученную для того же семейства."],
       ["Текстовая модель, стиль и формат тегов", "Ollama переводит описание в промпт. Стиль задаёт художественное направление. Формат тегов просит короткие признаки через запятую. У Pony и Animagine свои профили тегов."],
@@ -306,10 +306,10 @@ function RenderOptions({ data, send, field, studio }) {
       ["Кадры в пакете и число пакетов", "Кадры в одном пакете считаются вместе и занимают больше видеопамяти. Пакеты идут последовательно. Для нескольких вариантов на ограниченной VRAM оставь один кадр и увеличь число пакетов."],
       ["Denoise", "В img2img и inpainting управляет тем, насколько сильно меняется исходник. Для лёгкой правки начни примерно с 0,25–0,35. Для генерации с нуля оставь 1."],
       ["Сила LoRA · Model и CLIP", "Model влияет на визуальный эффект, CLIP — на то, как модель воспринимает слова промпта. Бери силу из карточки LoRA. Если лицо или стиль искажаются, сначала снизь Model."],
-      ["Откровенный рейтинг", "В рабочем пространстве 18+ Studio добавляет тег рейтинга для Pony и Animagine. Эффект зависит от checkpoint и промпта."],
+      ["Откровенный рейтинг Pony / Animagine", "В рабочем пространстве 18+ Studio добавляет тег рейтинга для Pony и Animagine. Эффект зависит от checkpoint и промпта."],
       ["Генерировать после промпта", "Отправляет задание сразу после составления промпта из описания. Оставь выключенным, если хочешь сначала проверить текст или автоподбор LoRA."],
     ]}>
-      {preset.steps ? <p><strong>Старт для {data.checkpointProfile}</strong><br />{preset.width} × {preset.height} · {preset.steps} шагов · CFG {preset.cfg} · {preset.sampler} / {preset.scheduler} · VAE из checkpoint. Кнопка «Параметры модели» применяет эти значения.</p>
+      {preset.steps ? <p><strong>Старт для {data.checkpointProfile}</strong><br />{preset.width} × {preset.height} · {preset.steps} шагов · CFG {preset.cfg} · {preset.sampler} / {preset.scheduler} · {data.architecture==="Anima"?"отдельный Qwen Image VAE":"встроенный VAE"}. Для возврата используйте «Сбросить к стартовым».</p>
         : <p>Для этой модели встроенного пресета нет. Возьми значения из её карточки и начни с одного кадра в пакете.</p>}
     </ParameterHelp>
     <Select label="Checkpoint · ComfyUI" value={data.fields.checkpoint} options={studio.ranked(data.checkpoints,"model:")} blank={data.checkpoints.length ? undefined : "Нет модели"} onChange={(v) => field("checkpoint", v)} />
@@ -318,8 +318,17 @@ function RenderOptions({ data, send, field, studio }) {
     <div className="inline">
       <button onClick={() => send("loras")}>Настроить LoRA</button>
       <button onClick={() => send("lora_folder")}>Папка LoRA</button>
-      <label><input type="checkbox" checked={data.autoProfile} onChange={e=>field("autoProfile",e.target.checked)}/> При смене модели применять профиль и пакет из одного кадра</label>
-      <button onClick={() => field("preset", true)}>Параметры модели</button>
+    </div>
+    <div className="model-profile">
+      <strong>{data.personalProfile?.steps?"Личный профиль":"Стартовые настройки"}</strong>
+      <small>Настройки записываются только по кнопке. При переключении загружается профиль этой модели с одним кадром. Seed, текст и LoRA в профиль не входят.</small>
+      <div className="inline">
+        <button disabled={!data.fields.checkpoint} onClick={()=>field("saveRender",true)}>Сохранить для этой модели</button>
+        {data.personalProfile?.steps&&<button onClick={()=>field("loadRender",true)}>Вернуть сохранённые</button>}
+        <button disabled={!data.fields.checkpoint} onClick={()=>{if(!data.personalProfile?.steps||window.confirm("Удалить личный профиль только этой модели и применить стартовые параметры?"))field("preset",true)}}>Сбросить к стартовым</button>
+      </div>
+      {!data.personalProfile?.steps&&preset.steps&&<small>Рекомендация · {preset.width} × {preset.height} · {preset.steps} шагов · CFG {preset.cfg} · {preset.sampler} / {preset.scheduler}</small>}
+      {data.personalProfile?.steps&&<small>Сохранено · {data.personalProfile.width} × {data.personalProfile.height} · {data.personalProfile.steps} шагов · CFG {data.personalProfile.cfg} · {data.personalProfile.sampler} / {data.personalProfile.scheduler}</small>}
     </div>
     <LoraStrength data={data} send={send} />
     <details className="lora-picker"><summary>Композиция и второй проход{data.fields.hires > 1 ? " · ×" + data.fields.hires : ""}</summary>
@@ -330,7 +339,7 @@ function RenderOptions({ data, send, field, studio }) {
         <p className="muted">Общее описание действует на весь кадр. Здесь укажите отличия двух половин, например day и night.</p>
       </div>
     </details>
-    {data.adult && <Toggle label="Откровенный рейтинг" checked={data.explicit} onChange={(v) => field("explicit", v)} />}
+    {data.adult && <Toggle label="Откровенный рейтинг Pony / Animagine" checked={data.explicit} onChange={(v) => field("explicit", v)} />}
     <div className="grid-pair">
       {Object.entries(data.options).map(([key, options]) => <Select key={key} label={{sampler: "Sampler", scheduler: "Scheduler", vae: "VAE"}[key]} value={data.fields[key]} options={options} onChange={(v) => field(key, v)} />)}
       {numbers.map(([key, label, step]) => <label className="select-field" key={key}><span>{label}</span><input type="number" step={step} value={data.fields[key]} onChange={(e) => { if (e.target.value !== "") field(key, Number(e.target.value)); }} /></label>)}
@@ -343,12 +352,7 @@ function RenderOptions({ data, send, field, studio }) {
     </div>
     {(data.queue.length > 0 || data.canRetry) && <details open>
       <summary>Очередь · {data.queue.length}</summary>
-      {data.queue.map((task) => <div className="queue-row" key={task.id}>
-        <span>{task.mode} · {task.checkpoint}</span>
-        <button onClick={() => send("remove_pending", task.id)}>Убрать</button>
-      </div>)}
-      {data.canRetry && <button onClick={() => send("retry")}>Повторить ошибку</button>}
-      {data.queuePaused && data.pending > 0 && <button onClick={() => send("resume_queue")}>Продолжить очередь</button>}
+      <QueueRows data={data} send={send}/>
     </details>}
   </section>;
 }
@@ -444,8 +448,77 @@ const adultTags=[
     ["БДСМ · Ошейники и маски",[["Ошейник","collar"],["Поводок","leash"],["Ошейник с кольцом","o-ring collar"],["Ошейник с колокольчиком","bell collar"],["Кожаный ошейник","leather collar"],["Ошейник с шипами","spiked collar"],["Ошейник с сердцем","heart collar"],["Ошейник с замком","padlock collar"],["Цепочка-поводок","chain leash"],["Поводок в руке","holding leash"],["Повязка на глазах","blindfold"],["Шёлковая повязка","silk blindfold"],["Кружевная повязка","lace blindfold"],["Кожаная полумаска","leather half mask"],["Кляп","gag"],["Кляп-шар","ball gag"]]],
     ["БДСМ · Образы и материалы",[["Латексный корсет","latex corset"],["Кожаный корсет","leather corset"],["Лакированная кожа","patent leather"],["Глянцевый латекс","shiny latex"],["Латексный капюшон","latex hood"],["Латексное платье","latex dress"],["Кожаное боди","leather bodysuit"],["Кожаные перчатки","leather gloves"],["Длинные латексные перчатки","elbow-length latex gloves"],["Кожаные ботфорты","thighhigh leather boots"],["Ремни с пряжками","buckled straps"],["Металлические кольца","metal rings"],["Ботинки на платформе","platform boots"]]],
     ["БДСМ · Реквизит и интерьер",[["Стек","riding crop"],["Стек в руке","holding riding crop"],["Флоггер","flogger"],["Плеть","whip"],["Плеть в руке","holding whip"],["Пэддл","paddle"],["Щекоталка из перьев","feather tickler"],["Скамья для бондажа","bondage bench"],["Андреевский крест","st. andrew's cross"],["БДСМ-студия","bdsm dungeon"],["Кожаное кресло","leather armchair"],["Бархатные портьеры","velvet curtains"],["Красная подсветка","red accent lighting"],["Зеркальная стена","mirrored wall"]]],
+  ["Будуар · бельё и детали",tagList("Кружевное боди:lace bodysuit|Прозрачный пеньюар:sheer negligee|Шёлковый халат:silk robe|Ремни на бёдрах:thigh harness|Пояс для чулок:garter belt|Спущенная бретелька:slipping strap|Корсет со шнуровкой:lace-up corset|Чулки со швом:seamed stockings|Мокрый шёлк:wet silk|Полупрозрачное бельё:sheer lingerie")],
+  ["Флирт · близость",tagList("Поцелуй в шею:neck kiss|Поцелуй в ключицу:collarbone kiss|Поцелуй в плечо:shoulder kiss|След помады:lipstick mark|След поцелуя:hickey|Шёпот на ухо:whispering in ear|Касание бёдер:hand on thigh|Объятие за талию:arm around waist|Переплетённые ноги:intertwined legs|Сидя на коленях партнёра:sitting on lap")],
+  ["Будуар · позы и ракурсы",tagList("Снимает чулки:removing stockings|Расстёгивает блузку:unbuttoning blouse|Снимает перчатку зубами:removing glove with teeth|Прижимает простыню:holding sheet over chest|Выгибает спину:arched back|У зеркала:posing in front of mirror|Силуэт за ширмой:silhouette behind screen|Ракурс у края кровати:bedside view|Взгляд из-под ресниц:half-lidded gaze|Расстёгнутый корсет:unlaced corset")],
+    ["Интимные ласки · снаружи",tagList("Ладонь на киске:hand on pussy|Прикрывает киску рукой:covering pussy|Поглаживание вульвы:vulva caress|Растирание киски:pussy rubbing|Массаж клитора:clitoral massage|Трёт клитор пальцем:clitoral rubbing|Щиплет клитор:clitoral pinching|Раздвигает половые губы:spreading labia|Тянет половые губы:labia pulling|Ласки через бельё:rubbing through panties")],
+    ["Интимные ласки · пальцы",tagList("Вагинальные ласки пальцами:vaginal fingering|Один палец внутри:one finger in pussy|Два пальца внутри:two fingers in pussy|Три пальца внутри:three fingers in pussy|Глубокие ласки пальцами:deep fingering|Пальцы в смазке:wet fingers|Пальцы в перчатках:gloved fingering|Ласки двумя руками:both hands on pussy|Пальцы у входа:fingers at vaginal entrance|Вагинальный фистинг:vaginal fisting")],
+    ["Анальные ласки · пальцы и позы",tagList("Касание ануса:touching anus|Массаж ануса:anal massage|Трёт анус:anal rubbing|Палец у ануса:finger on anus|Палец в анусе:finger in anus|Два пальца в анусе:two fingers in anus|Самостоятельные анальные ласки:anal masturbation|Соло пальцами сзади:anal self fingering|Анальный фистинг:anal fisting|Акцент на анусе:anus focus|Анальное раскрытие:anal gape|Раздвигает свои ягодицы:spreading own ass")],
+    ["Игрушки · положение и действие",tagList("Вибратор на клиторе:vibrator on clitoris|Вибратор поверх белья:vibrator over panties|Вибратор внутри:vibrator in pussy|Анальный вибратор внутри:vibrator in anus|Игрушка у входа:dildo at vaginal entrance|Вагинальный фаллоимитатор:dildo in pussy|Фаллоимитатор в анусе:dildo in anus|Сидит на игрушке:sitting on dildo|Пробка под бельём:butt plug under panties|Вставляет пробку:butt plug insertion|Вынимает пробку:butt plug removal|Вытягивает анальные бусы:anal beads removal")],
+    ["Парные · интимные ласки",tagList("Партнёр ласкает клитор:partner clitoral stimulation|Кунилингус лёжа на боку:sideways cunnilingus|Язык внутри влагалища:tongue in pussy|Язык в анусе:tongue in anus|Анилингус сзади:anilingus from behind|Анальные ласки партнёру:anal fingering another|Совместная стимуляция:mutual stimulation|Ласки рукой и языком:fingering and licking")],
+  ["Анальные ласки · раскрытие и движение",tagList("Раскрытие пальцами:manual anal gaping|Раскрытие обеими руками:two-handed anal spread|Раскрытие после игрушки:anal gape after toy removal|Вид на раскрытие сзади:anal gape from behind|Раскрытие на корточках:squatting anal gape|Раскрытие лёжа на спине:supine anal gape|Массаж вокруг ануса:perianal massage|Смазка на анусе:lubricated anus|Растяжение ануса:anal stretching|Разведение ягодиц одной рукой:one-handed ass spread|Сжимает пробку ягодицами:clenching butt plug|Анальная цепочка:anal bead chain")],
+  ["Ягодицы · прикосновения",tagList("Сжимает свои ягодицы:squeezing own ass|Разминает ягодицы:butt massage|Похлопывание по ягодицам:patting ass|Трясёт ягодицами:ass shaking|Приподнимает ягодицы:lifting own buttocks|Следы пальцев на ягодицах:finger marks on ass|Отпечаток ладони на ягодицах:handprint on buttocks|Ягодицы прижаты к стеклу:buttocks pressed against glass|Масло на ягодицах:oiled buttocks|Раздвигает ягодицы в наклоне:bent over ass spread")],
+  ["Грудь · прикосновения",tagList("Поддерживает грудь снизу:cupping breasts from below|Сжимает грудь вместе:pressing breasts together|Массаж груди:breast massage|Ласкает свою грудь:fondling own breasts|Ладони на сосках:palms over nipples|Трёт соски:nipple rubbing|Зажимает соски пальцами:pinching own nipples|Тянет соски:nipple pulling|Вибратор на соске:vibrator on nipple|Зажимы с цепочкой:chained nipple clamps|Масло на груди:oiled breasts|Грудь у стекла:breasts against glass")],
+  ["Интимные ласки · вульва и клитор",tagList("Стимуляция через ткань:clitoral stimulation through fabric|Массаж половых губ:labia massage|Раскрытие вульвы двумя руками:two-handed pussy spread|Растягивание половых губ:labia stretching|Ласки ладонью:palm rubbing vulva|Пальцы на клиторе:fingers on clitoris|Круговые движения пальцем:circular clitoral rubbing|Ласки душевой струёй:shower head masturbation|Фаллоимитатор и вибратор:dildo and clitoral vibrator|Игрушка между половыми губами:toy between labia|Смазка на вульве:lubricated vulva")],
+  ["Групповые · взрослые партнёры",tagList("Секс втроём:threesome|Секс вчетвером:foursome|Групповой секс:group sex|Групповая мастурбация:group masturbation|Поцелуй втроём:three-way kiss|Двое ласкают одного:two partners caressing one adult|Оральные ласки втроём:oral threesome|Одновременная стимуляция груди и клитора:simultaneous breast and clitoral stimulation|Поцелуи с двух сторон:kissed from both sides|Цепочка оральных ласк:oral sex chain|Несколько рук на теле:multiple hands on body")],
+    ["Парные · состав пары",tagList("Фута и женщина:futa with female|Фута и мужчина:futa with male|Две футы:futa with futa|Две женщины:adult lesbian couple")],
+    ["Парные · роли фута",tagList("Фута активна с женщиной:futa on female|Женщина активна с футой:female on futa|Фута активна с мужчиной:futa on male|Мужчина активен с футой:male on futa|Фута с футой:futa on futa|Фута сверху:futanari on top|Фута снизу:futanari on bottom|Фута сидит на коленях партнёра:futanari on partner's lap|Взаимные ласки двух фут:mutual futanari masturbation")],
+    ["Парные · страпон",tagList("Партнёрша надевает страпон:putting on a strap-on|Поправляет ремни страпона:adjusting strap-on harness|Страпон на женщине сверху:woman on top wearing strap-on|Партнёрша со страпоном сзади:woman wearing strap-on from behind|Женщина со страпоном и женщина:female on female strap-on|Женщина со страпоном и мужчина:female on male strap-on|Фута со страпоном:futanari wearing strap-on|Двусторонний страпон:double-ended strap-on|Вагинальное проникновение страпоном:vaginal strap-on penetration|Анальное проникновение страпоном:anal strap-on penetration|Пеггинг на боку:sideways pegging|Пеггинг лицом к лицу:face-to-face pegging|Пеггинг сзади:pegging from behind|Вид от лица партнёрши со страпоном:strap-on wearer pov")],
+    ["Парные · юри и близость",tagList("Женский поцелуй:lesbian kiss|Две женщины в объятиях:two women embracing|Грудь к груди:breasts pressed together|Касание грудью партнёрши:breast-to-breast contact|Юри взаимная мастурбация:lesbian mutual masturbation|Юри взаимные ласки пальцами:lesbian mutual fingering|Юри кунилингус:lesbian cunnilingus|Взаимный кунилингус:mutual cunnilingus|Юри поза 69:lesbian 69|Юри ножницы:lesbian scissoring|Юри верхом на бедре:lesbian thigh riding|Трение вульвами лицом к лицу:face-to-face tribadism|Поцелуй во время ласк:kissing while fingering|Вместе используют вибратор:shared vibrator")],
+    ["Интимные ласки · направление и контакт",tagList("Касание входа во влагалище:touching vaginal opening|Массаж вокруг входа:vaginal entrance massage|Один палец у входа:fingertip at vaginal opening|Вагинальные ласки сбоку:vaginal fingering from side|Вагинальные ласки сзади:vaginal fingering from behind|Вагинальное раскрытие:vaginal gape|Раскрытие пальцами обеих рук:spreading labia with both hands|Растяжение игрушкой:vaginal stretching with toy|Массаж промежности:perineum massage|Чередование ласк:alternating clitoral and vaginal stimulation|Одновременная стимуляция обеих зон:simultaneous anal and vaginal stimulation|Две игрушки одновременно:simultaneous anal and vaginal toys")],
+    ["Анальные ласки · дополнительные варианты",tagList("Пальцы вокруг ануса:fingers around anus|Массаж промежности и ануса:perineal and anal massage|Круговые движения пальцем вокруг ануса:circular anal rubbing|Раскрытие большими пальцами:anal spread with thumbs|Анальное раскрытие на боку:side-lying anal gape|Раскрытие в наклоне:bent over anal gape|Анальное раскрытие на четвереньках:anal gape on all fours|Анальная пробка с хвостом:tail butt plug|Анальная пробка наполовину:partially inserted butt plug|Массажёр простаты внутри:inserted prostate massager|Одновременные ласки ануса и клитора:simultaneous anal and clitoral stimulation")],
+    ["Ракурсы · детали и пары",tagList("Между бёдер вид снизу:low angle between thighs|Крупный план сзади:rear close-up|Вид с уровня таза:pelvis-level shot|По диагонали сверху:diagonal overhead view|Снизу от края кровати:low angle from foot of bed|Вид от лица лежащего партнёра:reclining partner pov|Вид от лица партнёра сверху:top partner pov|Отражение пары в зеркале:couple reflected in mirror|Профиль обоих партнёров:both partners in profile|Симметричный парный кадр:symmetrical two-shot|Макро точки контакта:contact point close-up|Фокус на пальцах:fingertip focus|Фокус на движении бёдер:hip movement focus")],
+    ["Парные · фембои и томбои",tagList("Фембой и томбой:adult femboy with adult tomboy|Два фембоя:two adult femboys|Две девушки-томбоя:two adult tomboys|Фембой и женщина:adult femboy with adult woman|Фембой и мужчина:adult femboy with adult man|Томбой и женщина:adult tomboy with adult woman|Томбой и мужчина:adult tomboy with adult man|Футанари и фембой:futanari with adult femboy|Футанари и томбой:futanari with adult tomboy")],
+    ["Парные · роли и динамика",tagList("Фембой сверху:adult femboy on top|Фембой снизу:adult femboy on bottom|Томбой сверху:adult tomboy on top|Томбой снизу:adult tomboy on bottom|Доминирующий фембой:dominant adult femboy|Подчинённый фембой:submissive adult femboy|Доминирующая томбой:dominant adult tomboy|Подчинённая томбой:submissive adult tomboy|Томбой со страпоном:adult tomboy wearing strap-on|Смена ролей:consensual role reversal")],
+    ["БДСМ · аксессуары и ощущения",tagList("Фиксация к изголовью:wrists cuffed to headboard|Наручники за спиной:hands cuffed behind back|Мягкие манжеты:padded restraints|Сбруя из ремней:leather bondage harness|Фиксация бёдер:thigh restraints|Распорка между ног:ankle spreader bar|Зажимы на сосках с грузиками:weighted nipple clamps|Следы верёвок на бёдрах:rope marks on thighs|Капли воска на груди:wax droplets on chest|Кубик льда на соске:ice cube on nipple|Перо на внутренней стороне бедра:feather on inner thigh")],
+    ["Анальные ласки · игрушки и раскрытие",tagList("Раскрытие после извлечения пробки:anal gape after plug removal|Вид на пробку между ягодицами:butt plug between spread buttocks|Держит пробку за основание:holding butt plug base|Бусы наполовину внутри:partially inserted anal beads|Анальный крюк с цепочкой:anal hook with chain|Анальная пробка на присоске:suction cup butt plug|Вибропробка под бельём:vibrating plug under panties|Анальная стимуляция пальцем в перчатке:gloved anal fingering|Пробка и вибратор одновременно:butt plug and clitoral vibrator|Анальная стимуляция во время мастурбации:anal stimulation during masturbation")],
+    ["Интимные ласки · одновременные действия",tagList("Дилдо внутри и пальцы на клиторе:dildo in vagina and fingers on clitoris|Вибратор и вагинальные ласки пальцами:clitoral vibrator and vaginal fingering|Пальцы в обеих зонах:simultaneous vaginal and anal fingering|Ласки груди при мастурбации:breast fondling during masturbation|Щиплет соски при мастурбации:nipple pinching during masturbation|Игрушка прижата бёдрами:sex toy held between thighs|Ласки через разрез белья:fingering through crotchless panties|Раздвигает губы перед зеркалом:spreading labia in mirror|Пальцы в смазке крупно:lubricated fingers close-up|Вибратор между половыми губами:vibrator between labia")],
+    ["Парные · оральные ласки",tagList("Минет с ласками рукой:handjob during fellatio|Слюна на члене:saliva on penis|Нить слюны между губами:saliva string between lips|Поцелуй головки:glans kiss|Ласки языком по стволу:licking shaft|Кунилингус с пальцами:cunnilingus with fingering|Римминг на боку:side-lying anilingus|Ласки груди языком:licking partner's nipples")],
+    ["Ракурсы · интимные детали",tagList("Вид из-за бедра:over the thigh view|С уровня матраса:mattress level angle|Крупный план рук партнёров:partners hands close-up|Акцент на натянутых ремнях:taut straps close-up|Акцент на следах от верёвок:rope marks close-up|Отражение в зеркале у кровати:bedside mirror reflection|Ракурс между коленями:between knees pov|Снизу через стекло:from below through glass|Вид со стороны поясницы:lower back view|Фокус на каплях смазки:lubricant droplets close-up")],
+  ["Игрушки · детали и ракурсы",tagList("Двойной вибратор:double ended vibrator|Пробка с лисьим хвостом:fox tail butt plug|Вид сзади на хвостик:tail plug from behind|Рука на основании игрушки:hand on dildo base")],
+  ["Парные · игры с бельём",tagList("Чулки снимают зубами:removing stockings with teeth|Снимает бельё зубами:pulling panties down with teeth|Тянет резинку белья:pulling underwear waistband|Ласки груди через ткань:fondling breasts through clothes|Массаж груди с маслом:oiled breast massage|Поцелуй через кружево:kissing through lace|Приподнимает подвязку:pulling garter strap")],
+  ["Фетиш · латекс и аксессуары",tagList("Латексные чулки:latex stockings|Латекс до локтя:elbow length latex gloves|Портупея поверх латекса:harness over latex|Полировка латекса:latex polishing|Поводок в зубах:leash in mouth|Перчатки-лапки:paw mittens")],
+  ["БДСМ · декоративная обвязка",tagList("Обвязка ромбами:diamond rope harness|Обвязка груди:rope breast bondage|Пояс из верёвок:rope hip harness|Обвязка бёдер:thigh ropes|Запястья за спиной:wrists tied behind back|Ленты вокруг груди:ribbon bondage around breasts|Следы верёвок:rope marks|Верёвочная сеть на теле:rope body harness")],
+  ["БДСМ · сенсорные игры",tagList("Игра с температурой:temperature play|Лёд на животе:ice cube on stomach|Лёд на груди:ice cube on breasts|Перо на коже:feather tickling|Массаж свечой:massage candle|Капли воска на спине:wax on back|Меховые манжеты:fur cuffs|Массажная перчатка:massage glove")],
+  ["Игрушки · сочетания",tagList("Двойное проникновение игрушками:double penetration with toys|Вагинальный фаллоимитатор:vaginal dildo|Вибратор с пультом:remote controlled vibrator|Страпон с двумя концами:double ended strap-on")],
+  ["Соло · одновременная стимуляция",tagList("Верхом на подушке:straddling pillow|Сжимает свою грудь:squeezing own breasts|Стимуляция сосков:nipple play|Контроль кульминации:edging|Верхом на фаллоимитаторе:riding dildo")],
+  ["Парные · крупный план",tagList("После анального секса:after anal sex|Взаимный орал:mutual oral sex|Бёдра вокруг головы:thighs around head|Сперма на руках:cum on hands|Соприкосновение бёдер:hips touching|Анал стоя:standing anal sex")],
+  ["Групповые · сочетания",tagList("Двойной анал:double anal penetration|Два страпона:two strap-ons|Одновременный орал и вагинальный секс:simultaneous oral and vaginal sex|Лесбийское трио:lesbian threesome|Две пары:two couples")],
+  ["Фетиш · фантастика",tagList("Щупальца из слизи:slime tentacles|Кольца из щупалец:tentacle cuffs|Светящиеся верёвки:glowing ropes|Магическая печать на животе:glowing womb tattoo|Живая латексная одежда:living latex suit|Прозрачные щупальца:transparent tentacles|Демонический хвост между бёдер:demon tail between thighs|Неоновая сбруя:neon harness")],
+  ["Игрушки · механика",tagList("Машина для секса:fucking machine|Две механические игрушки:dual dildo machine|Вибратор с креплением на бедре:thigh strapped vibrator|Вакуумные присоски для сосков:nipple suction cups|Механические щупальца:mechanical tentacles|Моторизированный фаллоимитатор:motorized dildo|Вибрирующая анальная пробка:vibrating anal plug|Насадка на язык:tongue vibrator")],
+  ["БДСМ · сцена",tagList("Распорка для ног:spreader bar|Латексный вакуумный матрас:latex vacuum bed|Цепочка между зажимами:nipple clamp chain|Подвесная конструкция:bondage frame|Перчатки для фиксации:bondage mittens|Корсет с открытой грудью:open bust corset")],
+  ["Фетиш · влажные детали",tagList("Пот между грудей:sweat between breasts|Размазанная помада на шее:lipstick smears on neck|Следы помады на члене:lipstick marks on penis|Сперма на чулках:cum on stockings|Сперма на языке:cum on tongue|Стекающая смазка:dripping lubricant|Мокрый латекс:wet latex|Прозрачное мокрое бельё:wet see-through lingerie")],
+  ["Соло · игры с бельём",tagList("Трётся о свёрнутое полотенце:humping rolled towel|Стимуляция через колготки:masturbation through pantyhose|Вибратор под трусиками:vibrator inside panties|Пальцы под кружевом:hand inside lace panties|Задранная латексная юбка:latex skirt lifted|Раздвигает половые губы пальцами:spreading labia with fingers|Сжимает бёдрами вибратор:vibrator squeezed between thighs")],
+  ["Парные · клубные игры",tagList("Пеггинг на скамье:pegging on a bench|Страпон под юбкой:strap-on under skirt|Трение грудью о грудь:breast rubbing|Поцелуй с передачей спермы:cum swapping kiss|Взаимная стимуляция игрушками:mutual toy play|Ласки языком через бельё:cunnilingus through panties|Римминг в позе 69:mutual anilingus|Секс на массажном столе:sex on massage table")],
+["Фетиш · камера и аксессуары", [["Зеркало между бёдер", "mirror between thighs"], ["Камера под стеклом", "camera under glass"], ["Помада на страпоне", "lipstick on strap-on"], ["Цепочка от ошейника к соскам", "collar to nipple chain"], ["Анальная пробка на цепочке", "butt plug with chain"], ["Мокрый виниловый корсет", "wet vinyl corset"], ["Вибратор на ремнях", "strap-on vibrator"], ["Латексные перчатки в смазке", "lubricated latex gloves"], ["Отпечатки губ на ягодицах", "lipstick kisses on buttocks"]]],
 ];
 
+const everydayPacks=[
+  ["Прогулка на пляже", "walking, beach, barefoot, footprints in sand, sea breeze, golden hour"],
+  ["Кофейня в дождь", "cafe, sitting by window, coffee cup, rain, reflections"],
+  ["Поездка в поезде", "train interior, window seat, countryside, motion blur"],
+  ["Пикник в парке", "picnic, checkered blanket, basket, dappled sunlight"],
+  ["Ночная прогулка по Токио", "city street, walking, neon signs, wet pavement, night"],
+  ["Праздник сакуры", "cherry blossoms, falling petals, spring, riverbank"],
+  ["Горячие источники", "outdoor hot spring, bathrobe, steam, snowy mountains"],
+  ["Утро дома", "kitchen, cooking breakfast, morning sunlight, casual clothes"],
+  ["Уютная библиотека", "library, reading book, armchair, warm lighting"],
+  ["Тренировка в зале", "gym, sportswear, lifting weights, mirror"],
+  ["Велосипед у моря", "riding bicycle, coastal road, ocean, summer"],
+  ["Зимний лес", "snowy forest, winter coat, visible breath, snowfall"],
+  ["Мастерская художника", "painting, easel, art studio, paint stains"],
+  ["Волшебная лавка", "potion shop, glowing bottles, candlelight, fantasy"],
+  ["Охота на дракона", "dragon, mountain peak, drawn sword, epic fantasy"],
+  ["Киберпанк на крыше", "cyberpunk, rooftop, megacity, hologram, night"],
+  ["Космическая станция", "space station, spacesuit, planet, stars"],
+  ["Концерт на сцене", "singing, microphone, spotlight, stage, crowd"],
+  ["Пара · танго", "two people, tango, ballroom, dramatic lighting"],
+  ["Пара · под зонтом", "two people, shared umbrella, rain, walking together"],
+  ["Группа · поход", "three people, camping, campfire, forest, wide shot"],
+  ["Группа · таверна", "four people, fantasy tavern, wooden table, laughing"],
+  ["Группа · селфи", "three people, group selfie, smiling, distinct faces"],
+  ["Группа · рок-группа", "four people, rock band, guitar, drums, stage lights"],
+];
 const scenePacks=[
   ["Соло · у зеркала","solo, nude, mirror selfie, kneeling, looking back, soft lighting"],
   ["Соло · неоновая студия","solo, squatting, from below, lingerie, neon lighting, parted lips"],
@@ -462,7 +535,86 @@ const scenePacks=[
   ["Пара · у стены","standing sex, against wall, leg lift, side view, rim lighting"],
   ["Пара · оральные ласки","cunnilingus, face between thighs, on back, bedroom"],
   ["Пара · утро","spooning, after sex, bed sheet, window light"],
-  ["Пара · латекс","femdom, latex bodysuit, collar, kneeling, low angle"]
+  ["Пара · латекс","femdom, latex bodysuit, collar, kneeling, low angle"],
+  ["Соло · мастурбация всех дырочек", "solo, double penetration with toys, vaginal dildo, anal vibrator, clitoral stimulation, on back"],
+  ["Соло · двойное проникновение пальцами", "solo, simultaneous vaginal and anal fingering, spread legs, sitting, front view"],
+  ["Соло · анальная мастурбация у зеркала", "solo, anal masturbation, anal beads, mirror reflection, rear view"],
+  ["Соло · наездница на игрушке", "solo, riding dildo, suction cup dildo, squatting, low angle"],
+  ["Соло · вибратор и пробка", "solo, clitoral vibrator, anal plug, legs apart, from above"],
+  ["Соло · трение о подушку", "solo, pillow humping, straddling pillow, side view, bedroom"],
+  ["Соло · самоудовлетворение грудью", "solo, squeezing own breasts, nipple play, mirror, waist up"],
+  ["Соло · мужская стимуляция", "solo, adult man, prostate massager, male masturbation, reclined"],
+  ["Соло · фембой в чулках", "solo, adult femboy, thighhighs, anal fingering, looking back"],
+  ["Соло · футанари", "solo, futanari, self-fellatio, flexible, side view"],
+  ["Соло · эджинг", "solo, edging, wand vibrator, trembling, satin sheets"],
+  ["Соло · эксгибиционизм перед камерой", "solo, webcam, spreading labia, pov, bedroom"],
+  ["Соло · бондаж", "solo, decorative rope bondage, breast harness, kneeling, studio lighting"],
+  ["Пара · пеггинг наездником", "pegging, strap-on, reverse cowgirl position, male receiver, low angle"],
+  ["Пара · пеггинг у стены", "pegging, standing anal sex, strap-on, against wall, from side"],
+  ["Пара · двойной страпон", "yuri, double ended strap-on, facing each other, hips touching"],
+  ["Пара · лесбийский римминг", "yuri, anilingus, on all fours, ass focus, rear view"],
+  ["Пара · ножницы", "yuri, scissoring, pussy rubbing, intertwined legs, overhead view"],
+  ["Пара · взаимные ласки пальцами", "mutual fingering, yuri, face to face, sitting"],
+  ["Пара · фистинг", "vaginal fisting, spread legs, lubricant, close-up"],
+  ["Пара · анальный фистинг", "anal fisting, bent over, lubricant, rear view"],
+  ["Пара · анальный гейп", "anal gaping, spreading buttocks, after anal sex, from behind"],
+  ["Пара · глубокий орал", "deepthroat, fellatio, kneeling, pov"],
+  ["Пара · взаимный орал 69", "69 position, mutual oral sex, side view"],
+  ["Пара · на лице", "facesitting, cunnilingus, thighs around head, low angle"],
+  ["Пара · между грудей", "paizuri, breast squeeze, cleavage focus, pov"],
+  ["Пара · ногами", "footjob, soles, stockings, low angle"],
+  ["Пара · руками", "handjob, cum on hands, penis focus, close-up"],
+  ["Пара · сквирт", "squirting, fingering, clitoral stimulation, on back"],
+  ["Пара · футанари и женщина", "futa on female, mating press, vaginal sex, from above"],
+  ["Пара · футанари и мужчина", "futa on male, anal sex, doggystyle, side view"],
+  ["Пара · две футанари", "futa on futa, frottage, mutual masturbation, standing"],
+  ["Пара · БДСМ и контроль оргазма", "femdom, orgasm control, remote controlled vibrator, blindfold, collar"],
+  ["Пара · латекс и поводок", "pet play, latex catsuit, leash, on all fours, high heels"],
+  ["Пара · шибари", "shibari, rope harness, nipple clamps, kneeling, candlelight"],
+  ["Пара · игра с воском", "wax play, candle wax on breasts, blindfold, reclining"],
+  ["Группа · двойное проникновение", "three people, threesome, double penetration, vaginal sex, anal sex, side view"],
+  ["Группа · двойной анал", "three people, threesome, double anal penetration, from behind"],
+  ["Группа · два страпона", "three people, lesbian threesome, two strap-ons, double penetration"],
+  ["Группа · оральная цепочка", "three people, oral sex chain, cunnilingus, wide shot"],
+  ["Группа · втроём в постели", "three people, threesome, simultaneous oral and vaginal sex, bed, side view"],
+  ["Группа · две пары", "four people, foursome, two couples, group sex, wide shot"],
+  ["Соло · киберпанк и секс-машина", "solo, cyberpunk, fucking machine, riding dildo, neon harness, neon lighting"],
+  ["Соло · двойная механическая стимуляция", "solo, dual dildo machine, double penetration with toys, spreader bar, side view"],
+  ["Соло · щупальца из слизи", "solo, slime tentacles, tentacle masturbation, tentacle cuffs, fantasy cave"],
+  ["Соло · суккуб и хвост", "solo, succubus, demon tail between thighs, tail masturbation, glowing womb tattoo"],
+  ["Соло · живой латекс", "solo, living latex suit, nipple suction cups, glossy skin, mirror"],
+  ["Соло · магическое шибари", "solo, glowing ropes, rope corset, kneeling, magic circle"],
+  ["Соло · андроид и механические щупальца", "solo, android, mechanical tentacles, vibrating anal plug, sci-fi laboratory"],
+  ["Соло · вакуумная кровать", "solo, latex vacuum bed, breathing tube, overhead view, red lighting"],
+  ["Пара · пеггинг под зеркальным потолком", "pegging, strap-on, mirrored ceiling, bed, high angle"],
+  ["Пара · вибратор на бедре", "yuri, thigh strapped vibrator, thigh riding, face to face, couch"],
+  ["Пара · футанари и неоновая сбруя", "futa on female, neon harness, double penetration with toys, nightclub, side view"],
+  ["Пара · орал с вибронасадкой", "cunnilingus, tongue vibrator, spread legs, pov"],
+  ["Пара · БДСМ в зеркальной комнате", "bondage frame, spreader bar, nipple clamp chain, femdom, mirror room"],
+  ["Пара · контроль игрушек в невесомости", "zero gravity, remote controlled vibrator, floating hair, space station, full body"],
+  ["Группа · три суккуба", "three people, three succubi, lesbian threesome, mutual fingering, glowing ropes, wide shot"],
+  ["Группа · киберклуб двух пар", "four people, two couples, group sex, neon harness, cyberpunk, wide shot"],
+  ["Соло · вибратор под кружевом", "solo, vibrator inside panties, hand inside lace panties, sitting, close-up"],
+  ["Соло · мокрая примерочная", "solo, wet see-through lingerie, masturbation through pantyhose, fitting room, mirror reflection"],
+  ["Соло · на полотенце после душа", "solo, humping rolled towel, wet hair, bathroom, side view"],
+  ["Соло · латекс и смазка", "solo, latex skirt lifted, spreading labia with fingers, dripping lubricant, low angle"],
+  ["Пара · пеггинг на клубной скамье", "pegging on a bench, strap-on, wet latex, red lighting, side view"],
+  ["Пара · секрет под юбкой", "yuri, strap-on under skirt, skirt lift, french kiss, private lounge"],
+  ["Пара · между бёдер в чулках", "intercrural sex, thighhighs, cum on stockings, from behind"],
+  ["Пара · орал сквозь кружево", "cunnilingus through panties, wet see-through lingerie, sitting on table, low angle"],
+  ["Пара · следы помады после орала", "lipstick marks on penis, cum on tongue, kneeling, pov"],
+  ["Пара · поцелуй после минета", "cum swapping kiss, saliva string between lips, smeared lipstick, close-up"],
+  ["Пара · взаимный римминг 69", "mutual anilingus, 69 position, side view, satin sheets"],
+  ["Пара · эротический массаж с маслом", "sex on massage table, body oil, sweat between breasts, warm light"],
+  ["Пара · юри в мокром латексе", "yuri, breast rubbing, wet latex, lipstick smears on neck, shower"],
+  ["Группа · трио с игрушками в лаунже", "three people, lesbian threesome, mutual toy play, velvet couch, wide shot"],
+  ["Группа · две пары в зеркальной студии", "four people, two couples, group sex, intercrural sex, mirror wall, wide shot"],
+["Соло · зеркало между бёдер", "solo, mirror between thighs, self fingering, reflection, overhead view"],
+["Соло · камера под стеклом", "solo, squatting, glass floor, camera under glass, strap-on vibrator"],
+["Соло · винил и цепочки", "solo, wet vinyl corset, collar to nipple chain, butt plug with chain, looking back"],
+["Пара · помада на страпоне", "yuri, strap-on blowjob, lipstick on strap-on, close-up"],
+["Пара · перчатки и распорка", "anal fingering, lubricated latex gloves, ankle spreader bar, rear view"],
+["Пара · поцелуи на ягодицах", "lipstick kisses on buttocks, ass kissing, bent over, side view"],
 ];
 
 function tagList(line){return line.split("|").map(pair=>pair.split(":"))}
@@ -476,11 +628,13 @@ function Cloud(){
 const tidy=text=>text.toLowerCase().replaceAll("_"," ").replaceAll("ё","е").trim();
 function tagTopic({title,adult}){
   const rules=adult?[
+    [/^Групповые/,"Групповые сцены"],[/^Анальные|^Ягодицы|^Грудь|^Интимные ласки/,"Интимные ласки"],
     [/^БДСМ/,"БДСМ"],
     [/^Соло/,"Соло"],[/^Парные/,"Парные сцены"],[/Бельё|наряды|образы|Фэнтези|Кинк/,"Образы и аксессуары"],
     [/игрушки|Игрушки|стимуляция|прикосновения|анатомия/,"Интимные категории"],
     [/Будуар|обстановка|ракурсы|Ракурс/,"Атмосфера и ракурсы"]
   ]:[
+    [/^Группа/,"Групповые сцены"],
     [/^Характер/,"Характер"],
     [/Причёски|Цвет волос/,"Волосы и причёски"],[/Фурри/,"Фурри"],[/^Места|Комната|погода/,"Места и окружение"],
     [/Фэнтези|Фантастика/,"Фэнтези и фантастика"],[/Позы|Занятия/,"Позы и действия"],
@@ -490,14 +644,36 @@ function tagTopic({title,adult}){
   return (adult?"18+ · ":"")+(rules.find(([re])=>re.test(title))?.[1]||"Персонажи и внешность");
 }
 
+function searchableTag(group,label,tag,adult){
+  const words=[group,label,tag];
+  if(/femboy/.test(tag))words.push("фембой фембои фембоя фембоем fem boy");
+  if(/tomboy/.test(tag))words.push("томбой томбои томбоя томбоем пацанка tom boy");
+  if(adult){
+    const pairAlias={"futa with female":"futa-female futa female фута-женщина фута девушка футанари","futa with male":"futa-male futa male фута-мужчина фута парень футанари","futa with futa":"futa-futa futa futa фута-фута две футанари"};
+    if(pairAlias[tag])words.push(pairAlias[tag]);
+    if(/futa/.test(tag))words.push("фута футанари");
+    if(/strap-on|pegging/.test(tag))words.push("страпон страпоном страп он strap on strapon");
+    if(/lesbian|tribadism|yuri|female on female/.test(tag))words.push("лесби лесбийские юри yuri");
+    if(/gape/.test(tag))words.push("гейп зияние раскрытие");
+    if(/pussy|vulv|vagin|labia/.test(tag))words.push("киска киску киске киски вульва влагалище половые губы");
+    if(/anus|anal|anilingus|butt plug/.test(tag))words.push("анал анус анальный анальные попа задний проход");
+    if(/clitor/.test(tag))words.push("клитор клитора клитору");
+    if(/finger/.test(tag))words.push("пальцы пальцами пальцем фингеринг");
+    if(/dildo/.test(tag))words.push("дилдо фаллоимитатор");
+    if(/butt plug/.test(tag))words.push("пробка плаг");
+    if(/anilingus/.test(tag))words.push("римминг анилингус");
+    if(/cunnilingus/.test(tag))words.push("куни кунилингус куннилингус");
+  }
+  return tidy(words.join(" "));
+}
 function TagLibrary({studio,has,toggle,adultToggle,toolbar}){
   const {adult,explicit}=studio.snapshot;
   const [opened,open]=useState(false),[query,search]=useState(""),[section,select]=useState("");
   const [limit,more]=useState(60);
   const box=useRef(null),input=useRef(null),results=useRef(null);
   const [scope,setScope]=useState("all");
-  const groups=React.useMemo(()=>[...quickGroups,...(adult?adultTags.slice(0,explicit?adultTags.length:4):[])].map(([title,items],i)=>({
-    title,adult:i>=quickGroups.length,items:items.map(([label,tag,hint])=>({label,tag,hint,adult:i>=quickGroups.length,key:tidy([title,label,tag].join(" "))}))
+  const groups=React.useMemo(()=>[...quickGroups,...(adult?adultTags:[])].map(([title,items],i)=>({
+    title,adult:i>=quickGroups.length,items:items.map(([label,tag,hint])=>({label,tag,hint,adult:i>=quickGroups.length,key:searchableTag(title,label,tag,i>=quickGroups.length)}))
   })),[adult,explicit]);
   const [topic,setTopic]=useState("");
   const scoped=React.useMemo(()=>groups.filter(g=>scope==="all"||g.adult===(scope==="adult")),[groups,scope]);
@@ -509,16 +685,16 @@ function TagLibrary({studio,has,toggle,adultToggle,toolbar}){
   function launch(){open(true);box.current.showModal()}
   useEffect(()=>{if(opened)input.current?.focus()},[opened]);
   useEffect(()=>{more(60);if(results.current)results.current.scrollTop=0},[section,query,scope,topic]);
-  function change(id){select(id);search("")}
+  function change(id){if(["related","recent"].includes(id))setTopic("");select(id);search("")}
   const picked=visibleGroups.find(g=>g.title===section);
   const visibleChosen=React.useMemo(()=>scope==="all"&&!topic?chosen:all.filter(t=>has(t.tag)),[scope,topic,chosen,all]);
   const favorites=opened?all.filter(t=>studio.stars.includes("tag:"+t.tag)):[];
+  const recent=(opened?studio.snapshot.recentTags||[]:[]).map(tag=>catalog.find(t=>tidy(t.tag)===tidy(tag)&&(scope==="all"||t.adult===(scope==="adult")))).filter(Boolean);
+  const related=opened&&chosen.length?scoped.filter(g=>g.items.some(t=>has(t.tag))).flatMap(g=>g.items.filter(t=>!has(t.tag))).slice(0,12):[];
   const base=section==="recent"?recent:section==="related"?related:section==="★"?favorites:section==="✓"?visibleChosen:picked?.items||all;
   const showTopics=!query&&!section&&!topic;
   const words=tidy(query).split(/\s+/);
   const hits=opened&&query.trim()?base.filter(t=>words.every(w=>t.key.includes(w))):base;
-  const recent=(opened?studio.snapshot.recentTags||[]:[]).map(tag=>all.find(t=>t.tag===tag)).filter(Boolean);
-  const related=opened&&chosen.length?visibleGroups.filter(g=>g.items.some(t=>has(t.tag))).flatMap(g=>g.items.filter(t=>!has(t.tag))).slice(0,12):[];
   const apply=t=>{
     if(!has(t.tag))studio.send("recent_tag",t.tag);
     (t.adult?adultToggle:toggle)(t.tag);
@@ -560,7 +736,7 @@ function TagLibrary({studio,has,toggle,adultToggle,toolbar}){
               <button onClick={()=>setTopic("")}>← Разделы</button>
               {visibleGroups.map(g=><button key={g.title} onClick={()=>change(g.title)}>{g.title.split(" · ").at(-1)}</button>)}
             </div>}
-            {!hits.length&&<div className="mist-empty"><Cloud/><p>{query?"Совпадений нет. Попробуйте другое слово.":section==="★"?"Отмечайте звёздочкой любимые теги.":"Выберите теги, чтобы увидеть их здесь."}</p></div>}
+            {!hits.length&&<div className="mist-empty"><Cloud/><p>{query?"Совпадений нет. Попробуйте другое слово.":section==="recent"?"Выбирайте теги в каталоге, чтобы добавить их в недавние.":section==="related"?"Выберите тег из раздела с несколькими вариантами.":section==="★"?"Отмечайте звёздочкой любимые теги.":"Выберите теги, чтобы увидеть их здесь."}</p></div>}
             {hits.slice(0,limit).map(t=><div key={t.tag} className="tag-tile" data-on={has(t.tag)}>
               <button title={t.hint||t.tag} aria-pressed={has(t.tag)} onClick={()=>apply(t)}><strong>{has(t.tag)?"✓ ":""}{t.label}</strong><small>{t.tag}</small></button>
               <Star studio={studio} id={"tag:"+t.tag}/>
@@ -576,6 +752,9 @@ function TagLibrary({studio,has,toggle,adultToggle,toolbar}){
 }
 
 const quickGroups=[
+  ["Группа · число персонажей",tagList("Три человека:three people|Четыре человека:four people|Пять человек:five people|Шесть человек:six people|Три женщины:three women|Три мужчины:three men|Две женщины и мужчина:two women and one man|Двое мужчин и женщина:two men and one woman|Две женщины и двое мужчин:two women and two men|Четыре женщины:four women|Четыре мужчины:four men")],
+  ["Группа · композиция",tagList("Групповой портрет:group portrait|Групповое селфи:group selfie|Стоят полукругом:standing in a semicircle|Два ряда людей:people in two rows|Сидят за круглым столом:seated around a round table|Общее объятие:group hug|Групповой танец:group dance|Общая беседа:group conversation|Разные лица:distinct faces|Все смотрят в камеру:everyone looking at camera|Снимок команды:team photo")],
+
     ["Персонажи",[["Мужчина","adult man"],["Женщина","adult woman"],["Мужчина в центре кадра","male focus"],["Женщина в центре кадра","female focus"]]],
     ["Цвет волос",tagList("Чёрные:black hair|Каштановые:brown hair|Светлые:blonde hair|Белые:white hair|Серебристые:silver hair|Седые:grey hair|Красные:red hair|Рыжие:orange hair|Розовые:pink hair|Голубые:light blue hair|Синие:blue hair|Бирюзовые:aqua hair|Зелёные:green hair|Фиолетовые:purple hair|Два цвета:two-tone hair|Градиент:gradient hair|Пряди:streaked hair")],
     ["Причёски · длина и форма",tagList("Очень короткие:very short hair|Короткие:short hair|До подбородка:chin-length hair|До плеч:shoulder-length hair|Средней длины:medium hair|Длинные:long hair|До талии:waist-length hair|Очень длинные:very long hair|Сверхдлинные:absurdly long hair|Прямые:straight hair|Волнистые:wavy hair|Кудрявые:curly hair|Пышные:fluffy hair|Растрёпанные:messy hair|Взъерошенные пряди:spiky hair|Локоны спиралями:drill hair")],
@@ -639,8 +818,49 @@ const quickGroups=[
     ["Свет · время суток",tagList("Рассвет:dawn|Синий час:blue hour|Сумерки:twilight|Белая ночь:midnight sun|Лунная ночь:moonlit night|Звёздное небо:starry sky|Северное сияние:aurora borealis|Утренний туман:morning mist|Свет от экрана:screen glow|Рассеянный свет:diffused lighting|Жёсткие тени:hard shadows|Двойной контровой свет:dual rim lighting|Длинные тени:long shadows")],
     ["Палитра · цвет",tagList("Пастель:pastel colors|Приглушённые оттенки:muted colors|Землистая гамма:earth tones|Холодные тона:cool colors|Тёплые тона:warm colors|Бирюзовый и оранжевый:teal and orange|Розовый и голубой:pink and blue palette|Лавандовая гамма:lavender color palette|Ограниченная палитра:limited palette|Яркие акценты:accent colors|Высокий контраст:high contrast|Низкий контраст:low contrast|Сепия:sepia")],
     ["Манга · оформление",tagList("Разворот:double-page spread|Один кадр:single panel|Несколько кадров:multiple panels|Вертикальные панели:vertical panels|Рамка кадра:panel border|Панель без рамки:borderless panel|Выход за рамку:out of frame panel effect|Линии скорости:speed lines|Радиальные линии:emphasis lines|Растровые точки:halftone dots|Заливка тушью:solid blacks|Сухая тушь:dry ink brush|Пустое облачко реплики:empty speech bubble|Без текста:no text|Обложка манги:manga cover")],
+    ["Типажи · фембои",tagList("Взрослый фембой:adult femboy|Андрогинный мужчина:androgynous adult man|Женственный мужчина:feminine adult man|Стройный фембой:slim adult femboy|Спортивный фембой:athletic adult femboy|Фембой с макияжем:adult femboy wearing makeup|Готический фембой:goth adult femboy|Фембой в юбке:adult femboy in skirt|Фембой в оверсайз худи:adult femboy in oversized hoodie|Фембой с длинными волосами:long-haired adult femboy")],
+    ["Типажи · томбои",tagList("Взрослая девушка-томбой:adult tomboy|Андрогинная женщина:androgynous adult woman|Женщина в мужском стиле:masculine adult woman|Спортивная томбой:athletic adult tomboy|Мускулистая томбой:muscular adult tomboy|Короткая стрижка томбой:short-haired adult tomboy|Томбой в костюме:adult tomboy in tailored suit|Томбой в кожаной куртке:adult tomboy in leather jacket|Томбой в майке:adult tomboy in tank top|Томбой с андеркатом:adult tomboy with undercut")],
   ];
-function PromptTools({data,field,studio,toolbar}) {
+const groupCounts=new Set(quickGroups[0][1].map(x=>x[1]));
+const groupActions=new Set(adultTags.filter(([name])=>name.startsWith("Групповые")).flatMap(([,items])=>items.map(x=>x[1])));
+const groupScenes=new Set(quickGroups[1][1].map(x=>x[1]).filter(x=>x!=="distinct faces"));
+const coupleTypes=new Map([
+  ["futa with female","ff"],["futa on female","ff"],["female on futa","ff"],
+  ["futa with male","fm"],["futa on male","fm"],["male on futa","fm"],
+  ["futa with futa","ft"],["futa on futa","ft"],["adult lesbian couple","ww"]
+]);
+for(const [,items] of adultTags.filter(([title])=>title==="Парные · фембои и томбои")){
+  for(const [,tag] of items)coupleTypes.set(tag,tag);
+}
+const partnerTags=new Set(adultTags.filter(([name])=>name.startsWith("Парные")).flatMap(([,items])=>items.map(x=>x[1])));
+function compatibleCount(old,added){
+  const key=normalTag(old);
+  if(key===added)return true;
+  for(const subject of ["adult femboy","adult tomboy"]){
+    if([subject+" on top",subject+" on bottom"].every(t=>t===key||t===added))return false;
+    if(["dominant "+subject,"submissive "+subject].every(t=>t===key||t===added))return false;
+  }
+  if((partnerTags.has(added)&&key==="solo")||(added==="solo"&&partnerTags.has(key)))return false;
+  if(coupleTypes.has(key)&&coupleTypes.has(added)){
+    if(coupleTypes.get(key)!==coupleTypes.get(added))return false;
+    if(key.includes(" on ")&&added.includes(" on "))return false;
+  }
+  if((added==="futanari on top"&&key==="futanari on bottom")||(added==="futanari on bottom"&&key==="futanari on top"))return false;
+  const count=t=>groupCounts.has(t)||/^[3-9](girls|boys)$/.test(t);
+  const pair=t=>coupleTypes.has(t)||["couple","duo","two people","2girls","2boys","1girl","1boy"].includes(t);
+  const group=t=>count(t)||groupActions.has(t)||groupScenes.has(t);
+  if(added==="solo")return !group(key)&&!["couple","duo","two people","2girls","2boys"].includes(key);
+  if(group(added)&&(key==="solo"||pair(key)))return false;
+  if(count(added)&&count(key))return false;
+  const size=t=>/^(three |two women and one|two men and one|threesome|3)/.test(t)?3:/^(four |two women and two|foursome|4)/.test(t)?4:count(t)?5:0;
+  if(size(added)&&size(key)&&size(added)!==size(key))return false;
+  return !(pair(added)&&group(key));
+}
+function PromptTools({data,field,studio,toolbar,pinTags}) {
+  function prepare(tag){
+    pinTags(prev=>prev.filter(t=>compatibleCount(t,tag)));
+    return tags.filter(t=>compatibleCount(t,tag));
+  }
   const clean=s=>tidy(s.replace(/^\(([^()]+):[0-9.]+\)$/,"$1"));
   const split=s=>s.split(",").map(t=>t.trim()).filter(Boolean);
   const tags=split(data.fields.positive);
@@ -648,20 +868,38 @@ function PromptTools({data,field,studio,toolbar}) {
   const overlap=tags.filter(t=>excluded.has(clean(t)));
   const manga=t=>["colored manga","monochrome"].includes(t);
   const has=t=>(manga(t)&&data.style===t)||tags.some(tag=>clean(tag)===clean(t));
-  const toggle=t=>manga(t)?studio.send("field",["presetStyle",has(t)?"":t]):field("positive",(has(t)?tags.filter(tag=>clean(tag)!==clean(t)):[...tags,t]).join(", "));
+  const toggle=t=>manga(t)?studio.send("field",["presetStyle",has(t)?"":t]):field("positive",(has(t)?tags.filter(tag=>clean(tag)!==clean(t)):[...prepare(t),t]).join(", "));
   const pairs=new Set(["yuri","yaoi","kiss","femdom","maledom",...adultTags[5][1].map(item=>item[1]),...adultTags.filter(([name])=>name.startsWith("Парные")).flatMap(([,items])=>items.map(item=>item[1]))]);
-  const [scene,setScene]=useState(0);
+  const [query,setQuery]=useState(""),[picked,setPicked]=useState(""),[look,setLook]=useState("");
+  const [mature,setMature]=useState(data.adult);
+  const adultScene=data.adult&&mature;
+  const packs=adultScene?scenePacks:everydayPacks;
+  const words=tidy(query).replaceAll("ё","е").split(/[, ]+/).filter(Boolean);
+  const matches=packs.filter(row=>words.every(w=>tidy(row.join(" ")).replaceAll("ё","е").includes(w)));
+  const scene=matches.find(([name])=>name===picked)||matches[0];
+  const translate=t=>{
+    for(const [,items] of (adultScene?[...quickGroups,...adultTags]:quickGroups)){
+      const item=items.find(([label])=>tidy(label)===tidy(t));
+      if(item)return item[1];
+    }
+    return t;
+  };
+  const pack=scene?split(scene[1]):[];
+  if(scene?.[0].startsWith("Пара")&&!pack.includes("two people"))pack.unshift("two people");
+  const count=pack.find(t=>groupCounts.has(t)||["solo","two people"].includes(t));
+  const keep=t=>(!count||(!groupCounts.has(normalTag(t))&&!["solo","two people","couple"].includes(normalTag(t))))&&
+    !(count==="solo"&&pairs.has(normalTag(t)))&&pack.every(v=>compatibleCount(t,v));
+  const extra=split(look).map(translate).filter(keep);
   function addPack(){
-    const pack=split(scenePacks[scene][1]);
-    const solo=pack.includes("solo");
-    const next=tags.filter(t=>solo?!pairs.has(clean(t)):clean(t)!=="solo");
-    for(const t of pack)if(!next.some(v=>clean(v)===clean(t)))next.push(t);
-    if(!next.some(t=>/\badults?\b/i.test(t))) next.unshift("adult");
+    const next=tags.filter(keep);
+    pinTags(prev=>prev.filter(keep));
+    for(const t of [...extra,...pack])if(!next.some(v=>clean(v)===clean(t)))next.push(t);
+    if(adultScene&&!next.some(t=>/\badults?\b/i.test(t)))next.unshift("adult");
     field("positive",next.join(", "));
   }
   const adultToggle=tag=>{
     const remove=has(tag);
-    const next=tags.filter(t=>{
+    const next=(remove?tags:prepare(tag)).filter(t=>{
       const key=clean(t);
       if(key===tag)return false;
       if(remove)return true;
@@ -676,14 +914,17 @@ function PromptTools({data,field,studio,toolbar}) {
 
   return <>
     <TagLibrary toolbar={toolbar} studio={studio} has={has} toggle={toggle} adultToggle={adultToggle}/>
+    <details className="lora-picker themes"><summary>Тематики и сценарии · {packs.length}</summary><div className="flow">
+      {data.adult&&<div className="inline">{[false,true].map(m=><button key={String(m)} className={m===adultScene?"primary":""} onClick={()=>{setMature(m);setPicked("");setQuery("");setLook("")}}>{m?"18+":"Обычные"}</button>)}</div>}
+      <input type="search" aria-label="Поиск тематики" placeholder={adultScene?"Пеггинг, соло, шибари…":"Пляж, прогулка, фэнтези…"} value={query} onChange={e=>setQuery(e.target.value)}/>
+      {scene?<><Select label={"Найдено · "+matches.length} options={matches.map(([name])=>name)} value={scene[0]} onChange={setPicked}/>
+        <input aria-label="Теги персонажа" placeholder="Теги персонажа через запятую" value={look} onChange={e=>setLook(e.target.value)}/>
+        <small>Названия из каталога переведутся автоматически. Остальные теги лучше вводить на английском.</small>
+        <small>{[...extra,...pack].join(", ")}</small>
+        <button onClick={addPack}>Добавить в позитивный промпт</button>
+        <small>Сохранит остальные детали. Проверьте прежние позы и фон.</small></>:<small>Нет совпадений. Попробуйте часть названия или английский тег.</small>}
+    </div></details>
     {data.adult && <>
-      {data.explicit && <details className="lora-picker"><summary>Сценарии · {scenePacks.length}</summary><div className="flow">
-        <Select label="Набор тегов" options={scenePacks.map(([name],i)=>[name,i])} value={scene} onChange={v=>setScene(Number(v))}/>
-        <small>{scenePacks[scene][1]}</small>
-        <button onClick={addPack}>Добавить в промпт</button>
-        <small>Проверьте совместимость поз. Парный набор снимает solo, одиночный убирает парные действия.</small>
-      </div></details>}
-      {!data.explicit && <small>Дополнительные категории 18+ доступны в откровенном режиме.</small>}
       {has("adult man") && has("adult woman") && has("solo") && <small>Для соло оставьте одного персонажа.</small>}
     </>}
     <details className="lora-picker"><summary>Проверка промпта и веса</summary><div className="flow">
@@ -761,7 +1002,7 @@ function PromptInput({warnings=[],clear,label,value="",onChange,placeholder,rows
     const after=value.slice(pos);
     const left=before+item.tag+(after.trim()?"":", ");
     const next=left+(after.trim()?after:"");
-    close();onChange(next);onAccept?.(item.tag);
+    close();onChange(onAccept?next.split(",").filter(t=>compatibleCount(t,item.tag)).join(","):next);onAccept?.(item.tag);
     requestAnimationFrame(()=>{if(el.isConnected&&el.value===next)el.setSelectionRange(left.length,left.length)});
   }
   function key(e){
@@ -801,6 +1042,60 @@ const styles = [
   ["Пастель","pastel colors, diffuse light, soft shading","#ffe8db","#c2beef"],
   ["Гравюра","engraving, crosshatching, detailed ink","#fee6ae","#614435"]
 ];
+function SceneBuilder({studio,pinTags}){
+  const {book,record,field,snapshot:d}=studio;
+  const [rows,setRows]=useState([{},{}]),[setting,setSetting]=useState(""),[title,setTitle]=useState("");
+  const actors=book.sceneActors||[], scenes=book.sceneLibrary||[], cards=[...actors,...d.characters];
+  const update=(i,patch)=>setRows(rows.map((row,j)=>i===j?{...row,...patch}:row));
+  const count=["","solo","two people","three people","four people","five people","six people"][rows.length];
+  const text=[setting,...rows.flatMap(r=>Object.values(r)),d.fields.description,d.fields.positive].join(" ").toLowerCase();
+  const suggestions=rows.length>2?["wide shot","full body","standing in a row","from above"]:
+    /сидит|sitting|kneeling|колен/.test(text)?["from side","three-quarter view","from above"]:
+    /портрет|portrait|лицо/.test(text)?["eye level","looking at viewer","close-up"]:
+    rows.length===2?["face to face","back-to-back","side by side","medium shot"]:["contrapposto","looking back","from below"];
+  const rules=[
+    [/фурри|furry|anthro/,/furry|anthro/i,"антропоморфные персонажи"],
+    [/аниме|anime|манга|manga/,/noob|janku|animagine|illustrious/i,"аниме и манга"],
+    [/реализм|фото|realistic|photo/,/realism|realistic|photoreal/i,"реализм"],
+    ...(d.adult?[[/хентай|hentai|nsfw/,/truehentai|unholydesire|pornmaster/i,"18+"]]:[])
+  ];
+  const recommended=d.checkpoints.map(file=>[file,rules.find(([cue,model])=>cue.test(text)&&model.test(file))]).filter(([,rule])=>rule);
+  const positions=rows.map(r=>r.position?.trim().toLowerCase()).filter(Boolean);
+  function apply(){
+    const description=[setting.trim(),"Взрослых персонажей: "+rows.length,...rows.map((r,i)=> (i+1)+". "+[r.name,r.position,r.visual,r.action].filter(Boolean).join(" · "))].filter(Boolean).join("\n");
+    const keep=t=>!groupCounts.has(normalTag(t))&&!["solo","two people","couple"].includes(normalTag(t));
+    pinTags(prev=>prev.filter(keep));
+    field("description",description);
+    field("positive",[count,...d.fields.positive.split(",").map(t=>t.trim()).filter(t=>t&&keep(t))].join(", "));
+  }
+  return <details className="lora-picker scene-builder"><summary>Конструктор сцены · {rows.length} из 6</summary>
+    <div className="flow">
+      <input placeholder="Обстановка и общий сюжет" value={setting} onChange={e=>setSetting(e.target.value)}/>
+      {rows.map((r,i)=><fieldset key={i}><legend>Персонаж {i+1}</legend>
+        <select value="" onChange={e=>{const c=cards[Number(e.target.value)];if(c)update(i,{name:c.name,visual:c.visual})}}>
+          <option value="" disabled>Из библиотеки или чата</option>
+          {cards.map((c,j)=><option key={j} value={j}>{c.name} · {j<actors.length?"мой":"чат"}</option>)}
+        </select>
+        {Object.entries({name:"Имя",position:"Где в кадре",visual:"Внешность и одежда",action:"Что делает и с кем"}).map(([k,label])=><input key={k} placeholder={label} aria-label={label} value={r[k]||""} onChange={e=>update(i,{[k]:e.target.value})}/>)}
+        <button disabled={!r.name?.trim()||!r.visual?.trim()} onClick={()=>record({sceneActors:[{name:r.name.trim(),visual:r.visual},...actors.filter(a=>a.name!==r.name.trim())]})}>Сохранить облик</button>
+        <button disabled={rows.length===1} onClick={()=>setRows(rows.filter((_,j)=>j!==i))}>Убрать из кадра</button>
+      </fieldset>)}
+      <button disabled={rows.length>=6} onClick={()=>setRows([...rows,{}])}>+ Персонаж</button>
+      {new Set(positions).size<positions.length&&<small>Позиции совпадают. Уточните, кто на переднем плане.</small>}
+      {rows.length>1&&/solo|close-up|крупный план|одиночный/.test(text)&&<small>Для группы проверьте одиночные теги и крупный план.</small>}
+      <small>Поза и ракурс · добавить в позитивный промпт</small>
+      <div className="inline">{suggestions.map(t=><button key={t} disabled={d.fields.positive.split(",").map(normalTag).includes(t)} onClick={()=>field("positive",[d.fields.positive,t].filter(Boolean).join(", "))}>{t}</button>)}</div>
+      {recommended.length>0&&<small>По стилю и названию модели · нажмите для выбора</small>}
+      {recommended.map(([file,rule])=><button key={file} disabled={file===d.fields.checkpoint} onClick={()=>field("checkpoint",file)}>{rule[2]} · {file}</button>)}
+      <button className="primary" onClick={apply}>Заменить описание и число персонажей</button>
+      <input placeholder="Название сцены" value={title} onChange={e=>setTitle(e.target.value)}/>
+      <button disabled={!title.trim()} onClick={()=>record({sceneLibrary:[{title:title.trim(),rows,setting},...scenes.filter(x=>x.title!==title.trim())]})}>{scenes.some(x=>x.title===title.trim())?"Обновить сцену":"Сохранить сцену"}</button>
+      {scenes.map(x=><div className="inline" key={x.title}><button onClick={()=>{setRows(x.rows);setTitle(x.title);setSetting(x.setting)}}>{x.title}</button><button onClick={()=>record({sceneLibrary:scenes.filter(a=>a!==x)})}>Удалить</button></div>)}
+      {!!actors.length&&<details><summary>Мои облики</summary>{actors.map(a=><button key={a.name} onClick={()=>record({sceneActors:actors.filter(x=>x!==a)})}>Удалить · {a.name}</button>)}</details>}
+    </div>
+  </details>
+}
+
 function CreativeTools({studio,pinTags}){
   const {book,record,field,snapshot:d,send}=studio;
   const [name,setName]=useState("");
@@ -841,10 +1136,10 @@ function conflictTags(value,negative){
 function Generation({ studio, goTo }) {
   const data = studio.snapshot;
   const suggestionIndex=React.useMemo(()=>{
-    const groups=data.adult?[...quickGroups,...adultTags.slice(0,data.explicit?adultTags.length:4)]:quickGroups;
+    const groups=data.adult?[...quickGroups,...adultTags]:quickGroups;
     const tags=new Map();
     for(const [group,items] of groups)for(const [label,tag] of items){
-      if(!tags.has(tag))tags.set(tag,{label,tag,ru:tidy(label),en:tidy(tag),search:tidy([group,label,tag,group==="Цвет волос"?"волосы":""].join(" "))});
+      if(!tags.has(tag))tags.set(tag,{label,tag,ru:tidy(label),en:tidy(tag),search:searchableTag(group+(group==="Цвет волос"?" волосы":""),label,tag,data.adult&&adultTags.some(([title])=>title===group))});
     }
     return [...tags.values()];
   },[data.adult,data.explicit]);
@@ -896,7 +1191,7 @@ function Generation({ studio, goTo }) {
     if (data.preview || data.live) studio.bridge.current?.preview((src) => { if (active) setPreview(src); });
     return () => { active = false; };
   }, [data.preview,data.live, studio.bridge]);
-  const preset = data.generationPreset;
+  const preset = data.personalProfile?.steps ? data.personalProfile : data.generationPreset;
   const sceneText = data.fields.description + " " + data.fields.positive;
   const wideScene = /панорам|горизонтальн|широкий план|landscape|wide shot|widescreen/i.test(sceneText);
   const side = Math.round(Math.sqrt(preset.width*preset.height)/64)*64;
@@ -919,7 +1214,7 @@ function Generation({ studio, goTo }) {
     <section className="panel composer">
       <div className="composer-toolbar">
         <div className="segment" aria-label="Режим настроек">
-          <button aria-pressed={!advanced} onClick={() => setAdvanced(false)}>Базовый</button>
+          <button aria-pressed={!advanced} onClick={() => {setAdvanced(false)}}>Базовый</button>
           <button aria-pressed={advanced} onClick={() => setAdvanced(true)}>Расширенный</button>
         </div>
         {!advanced&&<div ref={setToolbar} className="tag-slot"/>}
@@ -934,6 +1229,7 @@ function Generation({ studio, goTo }) {
           <button className="quiet" title="Изменить только размер изображения" onClick={()=>field("resolution",recommendedSize)}>Размер для сцены · {recommendedSize}</button>}
         {data.hardware?.vramTotal>0 && (data.fields.width*data.fields.height*data.fields.batch_size*data.fields.hires**2>1350000&&data.hardware.vramTotal<10000 || data.hardware.vramTotal-data.hardware.vram<800)&&<small>Возможна нехватка VRAM. Выбери «Экономия» или один кадр без второго прохода.</small>}
         {data.architecture&&<small title="Грубая оценка для загрузки всех весов на GPU с запасом на рабочие буферы. Выгрузка в RAM, VAE и дополнительные сети меняют расход.">По заголовку · {data.architecture} · ориентир VRAM ≈ {(data.weightGiB+1+1.5*data.fields.width*data.fields.height*data.fields.batch_size*data.fields.hires**2/1048576).toFixed(1)} ГиБ</small>}
+        <SceneBuilder key={"scene-"+String(data.adult)+data.explicit} studio={studio} pinTags={pinTags}/>
         <CreativeTools studio={studio} pinTags={pinTags}/>
         <LoraPicker studio={studio} data={data} send={send} bridge={studio.bridge} />
         {(data.autoMatches.length>0 || data.loras.some(l=>l.enabled)) && data.loraScale>0 &&
@@ -961,9 +1257,10 @@ function Generation({ studio, goTo }) {
           <button disabled={data.promptBusy} onClick={() => send("compose")}>{data.promptBusy ? "Составляю…" : "Составить промпт"}</button>
           {data.adult && <button className="quiet" onClick={() => send("discuss")}>Обсудить</button>}
         </div>
-        <PromptInput warnings={conflicts} clear={<><button className="quiet" onClick={undoPrompt}>↶ Отменить</button><button className="quiet" disabled={!data.fields.positive&&!data.fields.negative} onClick={()=>{pinTags([]);field("positive","");field("negative","")}}>Очистить оба промпта</button></>} onAccept={tag=>send("recent_tag",tag)} index={suggestionIndex} label="Позитивный промпт" placeholder="Теги качества добавляются автоматически для выбранной модели" value={data.fields.positive} onChange={(v) => field("positive", v)} />
+        <PromptInput warnings={conflicts} clear={<><button className="quiet" onClick={undoPrompt}>↶ Отменить</button><button className="quiet" disabled={!data.fields.positive} onClick={()=>{pinTags([]);field("positive","")}}>Очистить позитивный</button></>} onAccept={tag=>{pinTags(prev=>prev.filter(t=>compatibleCount(t,tag)));send("recent_tag",tag)}} index={suggestionIndex} label="Позитивный промпт" placeholder="Теги качества добавляются автоматически для выбранной модели" value={data.fields.positive} onChange={(v) => field("positive", v)} />
         {!!conflicts.length&&<div className="inline">Проверьте сочетание {conflicts.map(tag=><mark key={tag}>{tag}</mark>)}</div>}
-        <PromptInput index={suggestionIndex} label="Негативный промпт" placeholder="Что исключить из кадра" value={data.fields.negative} onChange={(v) => field("negative", v)} rows={2} />
+        {data.negativeAuto&&<div className="negative-auto"><strong>Негативный промпт · авто</strong><div>{data.negativeAuto}</div></div>}
+        <PromptInput clear={<button className="quiet" disabled={!data.fields.negative} onClick={()=>field("negative","")}>Очистить негативный</button>} index={suggestionIndex} label={data.negativeAuto?"Дополнительные исключения":"Негативный промпт"} placeholder="Что ещё исключить из кадра" value={data.fields.negative} onChange={(v) => field("negative", v)} rows={2} />
         <details className="lora-picker"><summary>Закрепить и упорядочить теги · {pinned.length}</summary>
           <small>Нажмите для закрепления, перетащите для сортировки. Shift + колесо меняет вес.</small>
           <div className="ordered-tags">{data.fields.positive.split(",").map((part,i)=>{
@@ -992,7 +1289,7 @@ function Generation({ studio, goTo }) {
           })}</div>
         </details>
         <UserPacks key={String(data.adult)} data={data} send={send} field={field}/>
-        <PromptTools toolbar={toolbar} key={String(data.adult)+data.explicit} studio={studio} data={data} field={field}/>
+        <PromptTools pinTags={pinTags} toolbar={toolbar} key={String(data.adult)+data.explicit} studio={studio} data={data} field={field}/>
       </div>}
       <PromptInspection inspection={data.inspection} send={send} />
       </div>
@@ -1033,9 +1330,9 @@ function Generation({ studio, goTo }) {
         <button disabled={!data.preview} onClick={() => send("regenerate")}>Повторить</button>
         {data.canReuseSeed && <button title="Один кадр с текущим промптом, настройками и seed результата" onClick={() => send("same_seed_variant")}>Тот же seed</button>}
         <button disabled={!data.canRefine} title="Повторная обработка img2img" onClick={() => send("refine")}>Улучшить детали</button>
-        <button disabled={data.generationBusy || !data.editor.upscale || !!data.live}
+        <button disabled={data.generationBusy || !!data.live}
           title={data.editor.upscale ? "Увеличить разрешение через " + data.editor.upscale : "Выберите модель увеличения в редакторе"}
-          onClick={()=>send("upscale_result")}>Увеличить разрешение</button>
+          onClick={()=>data.editor.upscale?send("upscale_result"):goTo("editor")}>{data.editor.upscale?"Увеличить разрешение":"Настроить увеличение"}</button>
         <button title="Для публикации выберите PNG без промпта и метаданных" disabled={!data.preview} onClick={() => send("copy_image")}>Сохранить</button>
         <button disabled={!data.preview} onClick={() => send("open_image")}>Открыть</button>
         {data.canCheckFrame && <button disabled={data.inspection?.auditBusy || data.generationBusy} onClick={() => send("check_frame")}>{data.inspection?.auditBusy ? "Сверяю…" : "Проверить кадр"}</button>}
@@ -1113,11 +1410,16 @@ function Roleplay({ studio, goTo }) {
           {entry.recap&&<p>{entry.recap}</p>}
           {entry.history.slice(-20).map((turn,i)=>turn.role==="assistant"&&<p key={i}>№ {entry.count-Math.min(entry.history.length,20)+i+1} · {turn.content.slice(0,110)}</p>)}
         </details>
-        <details className="lora-picker"><summary>Долговременная память</summary>
+        <Select label="Длина ответа" value={Number(entry.replyLength)?"custom":entry.replyLength} options={[["Короткий · 1–2 абзаца","short"],["Обычный · 3–5","normal"],["Подробный · 4–7","detailed"],["Литературный · 8–12","story"],["Свой лимит токенов","custom"]]} onChange={v=>chat(slot,"length",v==="custom"?"2048":v)}/>
+        {Number(entry.replyLength)>0&&<label>До 6144 токенов<input key={slot+":"+entry.replyLength} type="number" min="128" max="6144" defaultValue={entry.replyLength} onBlur={e=>chat(slot,"length",String(Math.max(128,Math.min(6144,Math.round(Number(e.target.value)||2048)))))}/></label>}
+        <details className="lora-picker"><summary>Долговременная память · {entry.count} сообщений</summary>
           <div className="flow">
-            <Toggle label="Обновлять и учитывать резюме" checked={entry.autoMemory} onChange={(v) => chat(slot,"autoMemory",v)} />
+            <Toggle label="Автопамять и поиск по всей истории" checked={entry.autoMemory} onChange={(v) => chat(slot,"autoMemory",v)} />
             <small>При накоплении 12 реплик и контексте от 3072 токенов. Обработка идёт локально, ответ может занять больше времени.</small>
-            <div className="recap">{entry.recap || "Резюме пока нет"}</div>
+            {entry.contextStats?.window&&<small>Последний запрос · примерно {entry.contextStats.used} из {entry.contextStats.window} токенов · реплик в истории {entry.contextStats.messages} · ответ до {entry.contextStats.limit} токенов</small>}
+            <textarea key={slot+":"+entry.recap} disabled={entry.busy} defaultValue={entry.recap} maxLength={5000} rows={6} placeholder="Резюме событий и отношений. Изменения сохраняются при выходе из поля." onBlur={e=>{if(e.target.value!==entry.recap)chat(slot,"edit_recap",e.target.value)}}/>
+            <small>Резюме обновляется автоматически. Постоянные факты закрепляйте в лорбуке.</small>
+            {entry.autoMemory&&entry.memoryHits?.length>0&&<details><summary>Найдено в истории · {entry.memoryHits.length}</summary>{entry.memoryHits.map((text,i)=><p key={i}>{text}</p>)}</details>}
             <button disabled={entry.busy || !entry.recap} onClick={() => chat(slot,"forget")}>Сбросить для пересчёта</button>
           </div>
         </details>
@@ -1334,6 +1636,7 @@ function Gallery({ studio, goTo }) {
 }
 
 function Editor({ studio, goTo }) {
+  const [strength,setStrength]=useState("auto");
   const [control,setControl] = useState("");
   const { snapshot: data, send, field } = studio;
   const item = data.editor;
@@ -1343,8 +1646,9 @@ function Editor({ studio, goTo }) {
       <section className="panel flow">
         <h2>Исходник и маска</h2>
         <Pose studio={studio}/>
-        <div className="inline">{[["face","Лица"],["hands","Кисти"],["both","Лица и кисти"]].map(([mode,label])=><button key={mode} disabled={!item.source} onClick={()=>send("detail",mode)}>Исправить · {label}</button>)}</div>
-        <small>Поиск на CPU, затем один проход по маске до 18 шагов с текущим промптом и размером. На рисунках детектор может пропустить детали.</small>
+        <Select label="Сила локальной коррекции" value={strength} onChange={setStrength} options={[["Авто · по области","auto"],["Мягкая · 0,25","soft"],["Средняя · 0,40","medium"],["Сильная · 0,55","strong"]]}/>
+        <div className="inline">{[["face","Лица"],["hands","Кисти"],["both","Лица и кисти"],["manual","По маске"]].map(([mode,label])=><button key={mode} disabled={!item.source||data.generationBusy||(mode==="manual"&&!item.mask)} onClick={()=>send("detail",[mode,strength])}>Исправить · {label}</button>)}</div>
+        <small>Один проход до 18 шагов с текущим промптом. Авто использует 0,30 для лиц, 0,48 для кистей и 0,40 для остальных областей. Если детектор пропустил деталь, нарисуйте маску и выберите «По маске». Сильная коррекция может изменить черты лица.</small>
         <button disabled={!item.source||!data.ipReady} onClick={()=>{send("ipadapter");goTo("generation")}}>IP-Adapter · портрет SDXL</button>
         <small>{data.ipReady?"Выберите крупный портрет по центру. Сила 0,65. Повышает расход VRAM.":"Включается в настройках IP-Adapter после перезапуска ComfyUI."}</small>
         <button onClick={() => send("pick_source")}>Выбрать исходник</button>
@@ -1467,7 +1771,14 @@ function DiskSpace({data, send}) {
     <div className="flow">
       <button disabled={data.diskBusy} onClick={() => send("disk_scan")}>{data.diskBusy ? "Проверяю…" : "Проверить размер папок"}</button>
       {report && <>
-        <strong>Свободно на диске · {gib(report.free)}</strong>
+        <strong>Свободно на диске приложения · {gib(report.free)}</strong>
+        {report.external&&<div className="model-profile">
+          <strong>Внешняя библиотека · {report.external.path}</strong>
+          {report.external.error?<span>{report.external.error}</span>:<>
+          <small>Свободно на диске моделей · {gib(report.external.free)}</small>
+          <div className="inline"><button onClick={()=>send("checkpoint_folder")}>Checkpoint · {gib(report.external.checkpoints)}</button><button onClick={()=>send("lora_folder")}>LoRA · {gib(report.external.loras)}</button></div>
+          </>}
+        </div>}
         <dl>{report.groups.map(row => <div className="inline" key={row.name}><dt>{row.name}</dt><dd>{gib(row.bytes)}</dd></div>)}</dl>
         <p>Для очистки доступны старые установщики, резервные копии приложения и тестовые установки. Выбранные файлы попадут в корзину Windows.</p>
         <div className="gallery-list">{report.candidates.map(row => <Toggle key={row.name}
@@ -1692,6 +2003,33 @@ function Icon({name}) {
   return <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true"><path d={glyphs[name]}/></svg>
 }
 
+function QueueRows({data,send}){
+  return <>
+      {data.queue.map((task) => <div className="queue-row" key={task.id}>
+        <span>{task.mode} · {task.checkpoint}</span>
+        <button onClick={() => send("remove_pending", task.id)}>Убрать</button>
+      </div>)}
+      {data.canRetry && <button onClick={() => send("retry")}>Повторить задание</button>}
+      {data.queuePaused && data.pending > 0 && <button onClick={() => send("resume_queue")}>Продолжить очередь</button>}
+  </>;
+}
+
+function QueueStatus({data,send}){
+  const dialog=useRef(null);
+  const paused=data.queuePaused && data.pending>0;
+  return <>
+    <button className="queue-counter" aria-haspopup="dialog" title="Открыть очередь. Счётчик показывает ожидающие задания" onClick={()=>dialog.current.showModal()}>
+      {data.generationBusy&&"В работе · "}Очередь · {data.pending}{paused&&" · Пауза"}
+    </button>
+    <dialog className="notices" ref={dialog} aria-label="Очередь генерации">
+      <div className="preview-heading"><h2>Очередь · {data.pending}</h2><button onClick={()=>dialog.current.close()}>Закрыть</button></div>
+      {data.generationBusy&&<p>Выполняется одно задание {data.timing}</p>}
+      {!data.pending&&<p>Ожидающих заданий нет</p>}
+      <QueueRows data={data} send={send}/>
+    </dialog>
+  </>;
+}
+
 function App() {
   const studio=useStudio();
   const data=studio.snapshot;
@@ -1822,7 +2160,7 @@ function App() {
         {view === "project" && <Projects key={data.adult} studio={studio} />}
       </div>
       </div>
-      <footer className="status" aria-live="polite"><div className="route-controls"><button title="Назад · Alt + ←" onClick={()=>travel(-1)}>←</button><button title="Вперёд · Alt + →" onClick={()=>travel(1)}>→</button><span>{generationStatus[data.status] ?? data.status}</span></div><Resources stats={data.hardware} short/><button className="quiet" onClick={() => studio.send("discover")}>Проверить движки</button></footer>
+      <footer className="status" aria-live="polite"><div className="route-controls"><button title="Назад · Alt + ←" onClick={()=>travel(-1)}>←</button><button title="Вперёд · Alt + →" onClick={()=>travel(1)}>→</button><QueueStatus data={data} send={studio.send}/><span className="status-message" title={generationStatus[data.status] ?? data.status}>{generationStatus[data.status] ?? data.status}</span></div><Resources stats={data.hardware} short/><button className="quiet" onClick={() => studio.send("discover")}>Проверить движки</button></footer>
     </main>
   </div>;
 }

@@ -64,12 +64,22 @@ def size_bytes(path, seen=None):
     return total
 
 
-def disk_report(root):
+def disk_report(root, models=None):
     seen = set()
     groups = []
     for name in ("models", "engines", "studio-data", "release", "data", "dist", "_internal"):
         groups.append({"name": name, "bytes": size_bytes(root / name, seen)})
+    external = None
+    if models and models.resolve() != (root / "models").resolve():
+        external = {"path": str(models)}
+        try:
+            external["free"] = shutil.disk_usage(models).free
+            for folder in ("checkpoints", "loras"):
+                external[folder] = size_bytes(models / folder, seen)
+        except OSError:
+            external["error"] = "Диск моделей недоступен. Проверьте подключение и путь."
     return {
+        "external": external,
         "free": shutil.disk_usage(root).free,
         "groups": groups,
         "candidates": [

@@ -389,7 +389,7 @@ button.primary:hover{background:color-mix(in srgb,var(--accent) 91%,var(--text))
 
 .field-caption{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:600}
 .basic-fields .field-caption button{border:0;background:transparent;color:var(--muted);font-size:11px;font-weight:400;padding:2px 4px}
-.field-caption button:disabled{visibility:hidden}
+.field-caption button:disabled{opacity:.45}
 .basic-fields .field-caption button:hover{color:var(--accent);background:var(--accent-soft)}
 .compose-actions select{width:auto;flex:1;min-width:94px}
 .compose-actions button{flex:auto}
@@ -471,3 +471,25 @@ button.primary:hover{background:color-mix(in srgb,var(--accent) 91%,var(--text))
 .prompt-overlay{position:absolute;inset:1px;overflow:hidden;padding:9px 10px;line-height:1.48;white-space:pre-wrap;overflow-wrap:break-word;pointer-events:none;color:transparent}
 .basic-fields .prompt-overlay{padding-block:7px}
 .prompt-overlay mark{color:transparent;background:#ff923643;border-bottom:1px solid #fc9236}
+
+.status .queue-counter{color:var(--accent);background:var(--accent-soft);white-space:nowrap;font-variant-numeric:tabular-nums}
+.status .status-message{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.status .queue-row span{overflow-wrap:anywhere;white-space:normal}
+
+.negative-auto{font-size:12px;line-height:1.55;border-left:2px solid var(--accent);padding:3px 10px;color:var(--muted);overflow-wrap:anywhere}
+.negative-auto strong{color:var(--text)}
+
+.adult-scenes{padding:12px;border:1px solid var(--line);border-radius:14px;background:var(--raised)}
+.scene-preview{line-height:1.55;overflow-wrap:anywhere}
+.scene-choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:5px;max-height:190px;overflow:auto}
+.scene-choices button{white-space:normal;overflow-wrap:anywhere}
+.scene-choices small{display:block;color:var(--muted)}
+.composer-toolbar .segment{flex-wrap:wrap}
+
+.model-profile{display:grid;gap:8px;padding:12px;background:var(--raised);border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}
+.model-profile small{color:var(--muted);line-height:1.55}
+
+.scene-builder fieldset{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;min-width:0;border:1px solid currentColor;border-color:color-mix(in srgb,currentColor 16%,transparent);border-radius:12px;padding:10px}
+.scene-builder :is(select,input,button){min-width:0;overflow-wrap:anywhere;white-space:normal}
+.scene-builder select,.scene-builder input:nth-of-type(n+3){grid-column:1/-1}
+.scene-builder .inline{flex-wrap:wrap}

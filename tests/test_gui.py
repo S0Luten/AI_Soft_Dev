@@ -258,3 +258,33 @@ def test_result_actions_enqueue_one_image_with_original_parameters(qtbot, monkey
     assert edit == ("img2img", result, None, "")
     assert refined.positive == original.positive and refined.width == original.width
     assert refined.denoise == 0.28 and refined.steps > original.steps
+
+
+def test_checkpoint_profiles_are_isolated(qtbot, tmp_path, nodes):
+    from app.config import workspace_defaults
+
+    first = "Anima_Иллюстрации_SilvermoonMix-V2.3-INT8.safetensors"
+    second = "NOOB_Аниме персонажи_JANKU v7.777.safetensors"
+    nodes["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0] += [first, second]
+    window = Window(workspace_defaults(tmp_path), tmp_path / "settings.yaml", workspace=tmp_path)
+    qtbot.addWidget(window)
+    window.form.discover(nodes)
+    fields = window.form.fields
+    fields["positive"].setPlainText("landscape")
+    fields["seed"].setText("12345678901234567")
+    window.select_checkpoint(first)
+    assert fields["steps"].value() == 24 and fields["cfg"].value() == 3
+    fields["steps"].setValue(26)
+    window.save_render_profile()
+    window.select_checkpoint(second)
+    assert fields["steps"].value() == 28 and fields["cfg"].value() == 4
+    fields["steps"].setValue(25)
+    window.save_render_profile()
+    window.select_checkpoint(first)
+    assert fields["steps"].value() == 26
+    window.use_render_profile(reset=True)
+    assert fields["steps"].value() == 24
+    window.select_checkpoint(second)
+    assert fields["steps"].value() == 25
+    assert fields["positive"].toPlainText() == "landscape"
+    assert fields["seed"].text() == "12345678901234567"

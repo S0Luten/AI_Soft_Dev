@@ -14,6 +14,10 @@ class Edit:
 def choices(nodes: dict, node: str, key: str) -> list[str]:
     value = nodes.get(node, {}).get("input", {}).get("required", {}).get(key, [])
     names = value[0] if value and isinstance(value[0], list) else []
+    if value and value[0] == "COMBO" and len(value) > 1 and isinstance(value[1], dict):
+        options = value[1].get("options")
+        if isinstance(options, list):
+            names = [name for name in options if isinstance(name, str)]
     if (node, key) == ("VAELoader", "vae_name"):
         return [name for name in names if name.casefold() != "pixel_space"]
     return names

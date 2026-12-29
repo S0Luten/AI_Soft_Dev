@@ -19,7 +19,10 @@ def png(data: bytes, metadata: dict | None = None) -> bytes:
 
 
 def import_image(
-    source: Path, mask: Path | None = None, size: tuple[int, int] | None = None
+    source: Path,
+    mask: Path | None = None,
+    size: tuple[int, int] | None = None,
+    preserve_frame: bool = False,
 ) -> bytes:
     with Image.open(source) as original:
         image = ImageOps.exif_transpose(original).convert("RGBA")
@@ -29,7 +32,11 @@ def import_image(
             alpha = ImageOps.exif_transpose(original_mask).convert("L")
             if alpha.size != image.size:
                 raise ValueError("Размер маски должен совпадать с размером изображения.")
-    if size and image.size != size:
+    if size and image.size != size and preserve_frame:
+        image = image.resize(size, Image.Resampling.LANCZOS)
+        if alpha is not None:
+            alpha = alpha.resize(size, Image.Resampling.BILINEAR)
+    elif size and image.size != size:
         image = ImageOps.fit(image, size, Image.Resampling.LANCZOS)
         if alpha is not None:
             alpha = ImageOps.fit(alpha, size, Image.Resampling.NEAREST)

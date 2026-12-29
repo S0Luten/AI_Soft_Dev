@@ -1,6 +1,6 @@
 import re
 
-from app.prompt_profiles import PONY_SCORES, is_animagine, is_noob_vpred, is_pony
+from app.prompt_profiles import PONY_SCORES, is_animagine, is_noob_vpred, is_pony, xl_tag_family
 
 PRESETS = ("anime illustration", "photorealistic", "3D render", "colored manga", "monochrome")
 STYLE_WORDS = {
@@ -85,6 +85,122 @@ def _merge(prompt: str, additions: tuple[str, ...]) -> str:
     return ", ".join(parts)
 
 
+def _tag_key(value: str) -> str:
+    value = value.strip().casefold().replace("_", " ")
+    return re.sub(r"^\((.+):[0-9.]+\)$", r"\1", value)
+
+
+def automatic_negative(
+    positive: str, checkpoint: str, style: str = "", manual: str = ""
+) -> tuple[str, ...]:
+    """Keep automatic exclusions separate from user text so edits never accumulate."""
+    tags = {_tag_key(part) for part in positive.split(",")}
+    if style in PRESETS:
+        tags.difference_update(STYLE_WORDS)
+        tags.add(style)
+    existing = tags | {_tag_key(part) for part in manual.split(",")}
+    result = list(NEGATIVE)
+    if is_pony(checkpoint):
+        result.extend(("score_4", "score_3", "score_2", "score_1"))
+    elif is_animagine(checkpoint) or xl_tag_family(checkpoint):
+        result.extend(("worst quality", "jpeg artifacts"))
+    groups = (
+        (
+            {"portrait", "close up", "close-up", "face focus", "looking at viewer", "headshot"},
+            ("distorted face", "misaligned eyes"),
+        ),
+        (
+            {
+                "full body",
+                "standing",
+                "walking",
+                "running",
+                "squatting",
+                "jumping",
+                "kneeling",
+                "feet focus",
+            },
+            ("bad feet", "extra toes"),
+        ),
+        (
+            {"hand focus", "hands up", "holding hands", "peace sign", "v sign", "open palm"},
+            ("deformed hands", "extra hands"),
+        ),
+        (
+            {
+                "from behind",
+                "from above",
+                "from below",
+                "foreshortening",
+                "dynamic pose",
+                "dutch angle",
+            },
+            ("broken perspective", "twisted limbs"),
+        ),
+        (
+            {
+                "2girls",
+                "2boys",
+                "couple",
+                "group",
+                "multiple girls",
+                "multiple boys",
+                "group photo",
+                "group portrait",
+                "two people",
+                "three people",
+                "four people",
+                "five people",
+                "six people",
+                "threesome",
+                "foursome",
+                "group sex",
+                "three women",
+                "three men",
+                "two women and one man",
+                "two men and one woman",
+                "two women and two men",
+                "four women",
+                "four men",
+            },
+            ("fused bodies", "merged faces"),
+        ),
+        ({"squatting", "kneeling", "sitting", "legs crossed"}, ("twisted knees", "fused legs")),
+        (
+            {"on all fours", "all fours", "doggystyle", "bent over"},
+            ("broken spine", "disconnected limbs"),
+        ),
+        (
+            {"arms up", "arms behind head", "holding hands", "interlocked fingers"},
+            ("fused arms", "merged fingers"),
+        ),
+        (
+            {
+                "two people",
+                "three people",
+                "four people",
+                "five people",
+                "six people",
+                "group sex",
+                "threesome",
+                "couple",
+            },
+            ("shared torso", "merged faces"),
+        ),
+        ({"wings", "angel wings", "demon wings", "bat wings"}, ("malformed wings",)),
+        (
+            {"landscape", "scenery", "cityscape", "architecture", "interior"},
+            ("warped geometry", "distorted horizon"),
+        ),
+        ({"monochrome", "grayscale", "greyscale", "black and white"}, ("color bleed",)),
+        ({"colored manga", "full color"}, ("unintentional grayscale",)),
+    )
+    for triggers, exclusions in groups:
+        if tags & triggers:
+            result.extend(exclusions)
+    return tuple(word for word in dict.fromkeys(result) if _tag_key(word) not in existing)
+
+
 def apply_defaults(
     positive: str, negative: str, checkpoint: str, style: str = ""
 ) -> tuple[str, str]:
@@ -118,4 +234,6 @@ def apply_defaults(
     else:
         quality = ("high quality", *anatomy)
     additions = (*quality, *style_tag) if style in PRESETS[3:] else (*style_tag, *quality)
-    return _merge(positive, additions), _merge(negative, NEGATIVE)
+    return _merge(positive, additions), _merge(
+        negative, automatic_negative(positive, checkpoint, style, negative)
+    )

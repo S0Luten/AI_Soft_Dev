@@ -215,12 +215,24 @@ class GenerationForm(QTabWidget):
         self.edit_loras.setText(f"Настроить LoRA · {sum(lora.enabled for lora in loras)}")
 
     def apply_model_preset(self) -> None:
-        for key, value in generation_preset(self.fields["checkpoint"].currentText()).items():
+        self.apply_render_values(generation_preset(self.fields["checkpoint"].currentText()))
+
+    def apply_render_values(self, values: dict) -> list[str]:
+        unavailable = []
+        for key, value in values.items():
             field = self.fields[key]
             if isinstance(field, QComboBox):
+                if field.findText(value) < 0:
+                    unavailable.append(value)
+                    value = {"sampler": "euler", "scheduler": "normal", "vae": ""}.get(key, "")
+                    if field.findText(value) < 0:
+                        field.setCurrentIndex(0)
+                        continue
                 field.setCurrentText(value)
             else:
                 field.setValue(value)
+        self.sync_resolution()
+        return unavailable
 
     def discover(self, nodes: dict, checkpoint: str = "") -> None:
         for key, node, arg in (

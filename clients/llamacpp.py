@@ -50,6 +50,7 @@ class LlamaCpp(Ollama):
             result = r.raise_for_status().json()["choices"][0]["message"]["content"]
         else:
             result = ""
+            finished = False
             async with self.http.stream(
                 "POST", "/v1/chat/completions", json=body, timeout=300
             ) as r:
@@ -62,10 +63,13 @@ class LlamaCpp(Ollama):
                         if event.get("error"):
                             raise ValueError("llama.cpp прервала ответ.")
                         if event.get("choices"):
-                            result += event["choices"][0]["delta"].get("content") or ""
+                            choice = event["choices"][0]
+                            finished = finished or choice.get("finish_reason") in ("stop", "length")
+                            result += (choice.get("delta") or {}).get("content") or ""
                             on_text(result)
                 else:
-                    raise ValueError("Неполный ответ llama.cpp.")
+                    if not finished:
+                        raise ValueError("Неполный ответ llama.cpp.")
         if not result.strip():
             raise ValueError("llama.cpp вернула пустой ответ.")
         return result.strip()

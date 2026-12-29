@@ -1,6 +1,8 @@
 import asyncio
+import json
 import logging
 import time
+from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
@@ -27,8 +29,9 @@ from PySide6.QtWidgets import (
 from app.config import Settings, prepare_model_dirs, save_settings
 from app.paths import resource
 from app.prompt_defaults import apply_defaults
-from app.prompt_profiles import explicit_rating, prompt_profile
+from app.prompt_profiles import explicit_rating, generation_preset, prompt_profile
 from app.schema import Generation
+from app.terminology import pair_terms
 from app.version import VERSION
 from clients.comfyui import Comfy, GenerationError
 from clients.llamacpp import inventory, prompt_session
@@ -279,9 +282,74 @@ class Window(QMainWindow, Pages, Projects):
     def http(self, endpoint: str) -> httpx.AsyncClient:
         return httpx.AsyncClient(base_url=endpoint, timeout=15, trust_env=False)
 
+    @staticmethod
+    def render_key(checkpoint):
+        return "render_profile/" + sha256(checkpoint.replace(chr(92), "/").encode()).hexdigest()
+
+    def personal_profile(self, checkpoint):
+        raw = self.layout_settings.value(self.render_key(checkpoint), "", type=str)
+        if not raw:
+            return {}
+        try:
+            values = json.loads(raw)
+            checked = Generation(checkpoint=checkpoint, positive="profile", **values)
+            return self.render_parameters(checked.model_dump())
+        except (ValueError, TypeError):
+            return {}
+
+    @staticmethod
+    def render_parameters(values):
+        return {
+            k: values[k]
+            for k in (
+                "width",
+                "height",
+                "steps",
+                "cfg",
+                "sampler",
+                "scheduler",
+                "vae",
+                "denoise",
+                "hires",
+            )
+        }
+
+    def save_render_profile(self):
+        values = self.form.values()
+        name = values["checkpoint"]
+        if not name:
+            return
+        profile = self.render_parameters(values)
+        Generation(checkpoint=name, positive="profile", **profile)
+        self.layout_settings.setValue(
+            self.render_key(name), json.dumps(profile, ensure_ascii=False)
+        )
+        self.statusBar().showMessage("Сохранены настройки для " + name, 4000)
+
+    def use_render_profile(self, reset=False):
+        name = self.form.fields["checkpoint"].currentText()
+        if not name:
+            return
+        defaults = generation_preset(name)
+        if reset:
+            self.layout_settings.remove(self.render_key(name))
+        selected = self.personal_profile(name) or defaults
+        if not selected:
+            selected = self.render_parameters(
+                Generation(checkpoint=name, positive="profile").model_dump()
+            )
+        missing = self.form.apply_render_values(
+            {"batch_count": 1, "batch_size": 1, "hires": 1, "denoise": 1, **selected}
+        )
+        if missing:
+            self.statusBar().showMessage(
+                "Применена замена. Недоступно в ComfyUI: " + ", ".join(missing), 7000
+            )
+
     def select_checkpoint(self, checkpoint: str) -> None:
         self.form.fields["checkpoint"].setCurrentText(checkpoint)
         self.layout_settings.setValue("checkpoint", checkpoint)
+        self.use_render_profile()
         if self.prompt_origin and prompt_profile(checkpoint) != prompt_profile(
             self.prompt_origin[0]
         ):
@@ -328,7 +396,10 @@ class Window(QMainWindow, Pages, Projects):
                     load_rules, self.settings, choices(nodes, "LoraLoader", "lora_name")
                 )
                 self.nodes, self.lora_rules = nodes, rules
+                previous = self.form.fields["checkpoint"].currentText()
                 self.form.discover(self.nodes, self.project.form.get("checkpoint", ""))
+                if not previous or previous != self.form.fields["checkpoint"].currentText():
+                    self.use_render_profile()
                 self.model_list()
                 return (
                     "ComfyUI ✓"
@@ -636,7 +707,7 @@ class Window(QMainWindow, Pages, Projects):
                     style=style,
                     creative=self.layout_settings.value("creative_prompt", False, type=bool),
                     adult_art=adult_art,
-                    explicit=explicit,
+                    explicit=adult_art if transcript is None else explicit,
                     checkpoint=checkpoint,
                     transcript=transcript,
                     references=prompt_refs,
@@ -742,7 +813,9 @@ class Window(QMainWindow, Pages, Projects):
             else self.effective_loras(settings.checkpoint, settings.loras, self.automatic_loras())
         )
         positive, negative = apply_defaults(
-            apply_matches(settings.positive, matches),
+            apply_matches(
+                pair_terms(settings.positive) if self.adult_art else settings.positive, matches
+            ),
             settings.negative,
             settings.checkpoint,
             self.form.style.text(),
@@ -910,7 +983,9 @@ class Window(QMainWindow, Pages, Projects):
                             if mode == "ipadapter"
                             else (settings.width, settings.height)
                         )
-                        encoded = await asyncio.to_thread(import_image, source, mask, size)
+                        encoded = await asyncio.to_thread(
+                            import_image, source, mask, size, mode == "detail"
+                        )
                         remote = await comfy.upload(encoded)
                         edit = Edit(mode, remote, model)
                     await generate(

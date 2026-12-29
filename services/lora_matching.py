@@ -98,6 +98,9 @@ def filename_family(stem: str) -> str:
 
 
 def checkpoint_family(name: str) -> str:
+    prefix = PurePosixPath(name.replace(chr(92), "/")).name.partition("_")[0].upper()
+    if prefix in {"NOOB", "ILL"} and "_" in name:
+        return {"NOOB": "noobai", "ILL": "illustrious"}[prefix]
     for matches, family in (
         (is_pony, "pony"),
         (is_animagine, "animagine"),

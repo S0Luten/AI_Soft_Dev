@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 
 from app.config import atomic_write
 from app.paths import resource
-from app.prompt_defaults import PRESETS, apply_defaults, without_style
+from app.prompt_defaults import PRESETS, apply_defaults, automatic_negative, without_style
 from app.prompt_profiles import generation_preset, prompt_profile
 from app.schema import Lora
 from app.version import VERSION
@@ -327,7 +327,9 @@ class StudioBridge(QObject):
                     self.window.statusBar().showMessage(
                         f"В корзину: {len(paths) - failed}. Ошибок: {failed}."
                     )
-            self.disk_usage = await asyncio.to_thread(disk_report, root)
+            self.disk_usage = await asyncio.to_thread(
+                disk_report, root, self.window.settings.comfy_models
+            )
         finally:
             self.disk_busy = False
 
@@ -472,15 +474,23 @@ class StudioBridge(QObject):
         if root and self.page == "generation":
             from services.lora_matching import architecture, file_signature
 
-            name = Path(fields["checkpoint"])
-            if not name.anchor and ".." not in name.parts and name.suffix.lower() == ".safetensors":
-                for folder in ("checkpoints", "diffusion_models"):
-                    path = root / folder / name
-                    if sig := file_signature(path):
-                        weight_gib = sig[1] / 1024**3
-                        detected = architecture(path, sig)
-                        break
             key = (root, fields["checkpoint"], int(time.monotonic() // 6))
+            if getattr(self, "checkpoint_info_key", None) != key:
+                name = Path(fields["checkpoint"])
+                if (
+                    not name.anchor
+                    and ".." not in name.parts
+                    and name.suffix.lower() == ".safetensors"
+                ):
+                    for folder in ("checkpoints", "diffusion_models"):
+                        path = root / folder / name
+                        if sig := file_signature(path):
+                            weight_gib = sig[1] / 1024**3
+                            detected = architecture(path, sig)
+                            break
+                self.checkpoint_info_key = key
+                self.checkpoint_info = weight_gib, detected
+            weight_gib, detected = self.checkpoint_info
             if getattr(self, "embedding_key", None) != key:
                 self.embedding_info = {
                     p.stem: compatibility(p, fields["checkpoint"])
@@ -511,6 +521,11 @@ class StudioBridge(QObject):
                 "chatCpu": window.layout_settings.value(
                     chat.character_key + "_cpu", window.settings.cpu, type=bool
                 ),
+                "replyLength": window.layout_settings.value(
+                    chat.character_key + "_length", "detailed", type=str
+                ),
+                "memoryHits": getattr(chat, "memory_hits", []),
+                "contextStats": getattr(chat, "context_stats", {}),
                 "autoMemory": window.layout_settings.value(
                     chat.character_key + "_auto", True, type=bool
                 ),
@@ -585,6 +600,16 @@ class StudioBridge(QObject):
                 ]
                 if self.page == "home"
                 else [],
+                "negativeAuto": ", ".join(
+                    automatic_negative(
+                        fields["positive"],
+                        fields["checkpoint"],
+                        form.style.text(),
+                        fields["negative"],
+                    )
+                )
+                if self.page == "generation"
+                else "",
                 "weightGiB": weight_gib,
                 "architecture": detected,
                 "checkpoints": combo_names(form.fields["checkpoint"]),
@@ -615,7 +640,9 @@ class StudioBridge(QObject):
                 )
                 if self.page == "generation"
                 else "[]",
-                "autoProfile": window.layout_settings.value("autoProfile", False, type=bool),
+                "personalProfile": window.personal_profile(fields["checkpoint"])
+                if self.page == "generation"
+                else {},
                 "embeddingSelection": window.embedding_selection.get(fields["checkpoint"], {}),
                 "loraScale": window.lora_scale,
                 "autoLora": window.auto_lora,
@@ -816,7 +843,7 @@ class StudioBridge(QObject):
         if window.result and not window.live_frame:
             window.enqueue(edit=("upscale", window.result, None, window.upscale.currentText()))
 
-    async def detail(self, source, mode="both"):
+    async def detail(self, source, mode="both", strength="auto"):
         import subprocess
         from uuid import uuid4
 
@@ -826,37 +853,56 @@ class StudioBridge(QObject):
         self.detecting = True
         try:
             root = w.workspace
-            mask = w.project_output / "masks" / (uuid4().hex + ".png")
-            mask.parent.mkdir(exist_ok=True, parents=True)
-            w.statusBar().showMessage("Ищу лица и кисти на CPU…")
-            result = await asyncio.to_thread(
-                subprocess.run,
-                [
-                    str(root / "engines/detail-python/python.exe"),
-                    str(root / "scripts/detail_mask.py"),
-                    str(source),
-                    str(mask),
-                    mode,
-                ],
-                timeout=60,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-            if result.returncode == 2:
-                raise ValueError("Лиц и кистей не найдено. Используйте ручную маску.")
-            if result.returncode:
-                raise ValueError("Проверьте установку MediaPipe в data/detail-env.")
-            if w.closing.is_set() or w.source != source or mask.parent.parent != w.project_output:
+            project = w.project_output
+            if mode == "manual":
+                mask = w.mask
+                if not mask or not mask.is_file():
+                    raise ValueError("Нарисуйте маску для коррекции.")
+            else:
+                mask = w.project_output / "masks" / (uuid4().hex + ".png")
+                mask.parent.mkdir(exist_ok=True, parents=True)
+                w.statusBar().showMessage("Ищу лица и кисти на CPU…")
+                result = await asyncio.to_thread(
+                    subprocess.run,
+                    [
+                        str(root / "engines/detail-python/python.exe"),
+                        str(root / "scripts/detail_mask.py"),
+                        str(source),
+                        str(mask),
+                        mode,
+                    ],
+                    timeout=60,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+                if result.returncode == 2:
+                    raise ValueError("Лиц и кистей не найдено. Используйте ручную маску.")
+                if result.returncode:
+                    raise ValueError("Проверьте установку MediaPipe в data/detail-env.")
+            if w.closing.is_set() or w.source != source or project != w.project_output:
                 return
             w.mask = mask
             w.editor_mask.setText(str(mask))
             settings = w.prepare_generation()
+            with Image.open(mask) as area:
+                width, height = area.size
+            scale = min(
+                1.0,
+                4096 / max(width, height),
+                (settings.width * settings.height / (width * height)) ** 0.5,
+            )
+            width, height = [int(x * scale) // 8 * 8 for x in (width, height)]
+            if min(width, height) < 64:
+                raise ValueError("Слишком узкая область для коррекции.")
+            auto = {"face": 0.30, "hands": 0.48}.get(mode, 0.40)
             settings = settings.model_copy(
                 update={
                     "hires": 1,
                     "batch_size": 1,
                     "batch_count": 1,
                     "steps": min(settings.steps, 18),
-                    "denoise": 0.45,
+                    "denoise": {"soft": 0.25, "medium": 0.4, "strong": 0.55}.get(strength, auto),
+                    "width": width,
+                    "height": height,
                 }
             )
             w.enqueue(settings, ("detail", source, mask, ""))
@@ -949,7 +995,10 @@ class StudioBridge(QObject):
             elif action == "auto_lora":
                 self.window.set_auto_lora(bool(json.loads(raw)))
             elif action == "detail" and self.window.source:
-                self.window.spawn(self.detail(self.window.source, json.loads(raw) or "both"))
+                args = json.loads(raw) or "both"
+                self.window.spawn(
+                    self.detail(self.window.source, *(args if isinstance(args, list) else [args]))
+                )
             elif action == "ipadapter":
                 self.window.submit_edit("ipadapter")
             elif action == "controlnet":
@@ -1122,11 +1171,10 @@ class StudioBridge(QObject):
         window, form = self.window, self.window.form
         if key == "checkpoint" and form.fields[key].findText(value) >= 0:
             window.select_checkpoint(value)
-            if window.layout_settings.value("autoProfile", False, type=bool):
-                form.apply_model_preset()
-                form.fields["batch_size"].setValue(1)
-        elif key == "autoProfile":
-            window.layout_settings.setValue("autoProfile", bool(value))
+        elif key == "saveRender":
+            window.save_render_profile()
+        elif key == "loadRender":
+            window.use_render_profile()
         elif key == "promptModel":
             index = form.prompt_model.findData(value)
             if index >= 0:
@@ -1135,18 +1183,32 @@ class StudioBridge(QObject):
         elif key == "performance":
             if value not in ("eco", "balanced", "quality"):
                 raise ValueError("Неизвестный профиль.")
-            form.apply_model_preset()
+            window.use_render_profile()
             form.fields["batch_size"].setValue(1)
             if value == "eco":
                 for dimension in ("width", "height"):
                     field = form.fields[dimension]
                     field.setValue(max(64, round(field.value() * 0.75 / 8) * 8))
                 form.fields["steps"].setValue(min(20, form.fields["steps"].value()))
-            form.fields["hires"].setValue(1.25 if value == "quality" else 1)
+                form.fields["hires"].setValue(1)
+            elif value == "quality":
+                steps = form.fields["steps"]
+                baseline = steps.value()
+                name = form.fields["checkpoint"].currentText().casefold()
+                cap = (
+                    15
+                    if "turbo" in name
+                    else 28
+                    if "silvermoonmix-v2.3-int8" in name
+                    else 35
+                    if "noobai-xl-vpred" in name
+                    else 40
+                )
+                steps.setValue(max(baseline, min(cap, round(baseline * 1.15))))
         elif key == "resolution":
             form.set_resolution(value)
         elif key == "preset":
-            form.apply_model_preset()
+            window.use_render_profile(reset=True)
         elif key == "presetStyle" and value in ("", *PRESETS):
             old = form.style.text()
             form.style.setText(value)
@@ -1302,7 +1364,14 @@ class StudioBridge(QObject):
                     )
                 )
         elif action == "older":
-            chat.history_limit += 80
+            chat.history_limit += 100
+        elif action == "length" and isinstance(value, str):
+            if value in ("short", "normal", "detailed", "story") or (
+                value.isdecimal() and len(value) <= 4 and 128 <= int(value) <= 6144
+            ):
+                self.window.layout_settings.setValue(chat.character_key + "_length", value)
+        elif action == "edit_recap" and chat.send.isEnabled():
+            chat.store.save_recap(slot, chat.store.recap(slot)[0], str(value)[:5000])
         elif action in {"title", "memory", "scene"}:
             self.window.layout_settings.setValue(
                 chat.character_key + "_" + action, str(value)[:4000]
@@ -1361,6 +1430,7 @@ class StudioBridge(QObject):
         elif action == "autoMemory" and chat.send.isEnabled():
             self.window.layout_settings.setValue(chat.character_key + "_auto", bool(value))
         elif action == "forget" and chat.send.isEnabled():
+            chat.memory_hits = []
             chat.store.save_recap(slot, 0, "")
         elif action in {"extract", "illustrate"} and chat.send.isEnabled():
             chat.extract_prompt(illustrate=action == "illustrate")

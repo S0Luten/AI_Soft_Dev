@@ -154,3 +154,10 @@ def test_animagine_sets_rating_for_scene_and_mode():
         format_prompt(clothed, checkpoint, adult_art=False).positive_prompt
         == "adult woman, safe, green coat" + quality
     )
+
+
+def test_upscale_combo_options():
+    model = "RealESRGAN.pth"
+    for value in ([[model]], ["COMBO", {"options": [model]}]):
+        nodes = {"UpscaleModelLoader": {"input": {"required": {"model_name": value}}}}
+        assert choices(nodes, "UpscaleModelLoader", "model_name") == [model]

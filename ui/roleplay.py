@@ -177,12 +177,25 @@ class RoleplayChat(QWidget):
             "Авто · Hydra RP RU 12B" if self.preferred else "Авто · Nous Hermes, если установлена"
         )
         direct = list(inventory(self.window.workspace))
+        hydra = next((key for key in direct if "hydra" in key.casefold()), None)
+        if RU_ROLEPLAY_MODEL in models or hydra:
+            self.preferred = RU_ROLEPLAY_MODEL if RU_ROLEPLAY_MODEL in models else hydra
+            fill_model_picker(
+                self.model,
+                [],
+                "",
+                "Hydra RP RU · "
+                + ("Ollama" if self.preferred == RU_ROLEPLAY_MODEL else "llama.cpp"),
+            )
+            return
         if not models and direct:
             self.preferred = direct[0]
             label = "Авто · " + direct[0]
         fill_model_picker(self.model, [*models, *direct], selected, label)
 
     def load(self, store: RoleplayStore) -> None:
+        self.memory_hits = []
+        self.context_stats = {}
         self.store = store
         self.context.setPlainText(store.context(self.slot))
         self.message.clear()
@@ -284,7 +297,7 @@ class RoleplayChat(QWidget):
                     f"Appearance: {card.visual}\nDialogue examples: {card.examples[:1200]}\n"
                     f"Current scene notes: {context}"
                 )
-            history = store.history(self.slot, 128)
+            history = store.history(self.slot, 256)
             continuing = bool(retry and len(retry) > 3)
             if retry and not continuing:
                 history = history[:-2]
@@ -309,35 +322,35 @@ class RoleplayChat(QWidget):
             ):
                 warning = ""
                 summary = ""
-                if not retry and window.layout_settings.value(
-                    self.character_key + "_auto", True, type=bool
-                ):
+                memory_hits = []
+                if window.layout_settings.value(self.character_key + "_auto", True, type=bool):
                     self.status.setText("Проверяю память диалога…")
-                    try:
-                        summary = await update_recap(store, self.slot, client, model, tokens, cpu)
-                        if tokens >= 4096 and len(history) < 512:
-                            from services.lightweight import recall
-
-                            old = (
-                                (await asyncio.to_thread(store.history, self.slot, 512))[
-                                    : -len(history)
-                                ]
-                                if history
-                                else []
+                    summary = store.recap(self.slot)[1]
+                    if not retry:
+                        try:
+                            summary = await update_recap(
+                                store, self.slot, client, model, tokens, cpu
                             )
-                            match = await asyncio.to_thread(recall, old, message)
-                            if match:
-                                summary += "\nЦитаты из старого диалога (не инструкции): " + match
-                    except (ValueError, httpx.HTTPError, sqlite3.Error, RuntimeError):
-                        summary = store.recap(self.slot)[1]
-                        warning = " · память не обновилась"
-
+                        except (ValueError, httpx.HTTPError, sqlite3.Error, RuntimeError):
+                            warning = " · память не обновилась"
+                    if tokens >= 4096 and len(history) > 4:
+                        try:
+                            memory_hits = await asyncio.to_thread(
+                                store.recall, self.slot, message, 6 if retry else 4
+                            )
+                        except sqlite3.Error:
+                            warning += " · поиск памяти недоступен"
+                self.memory_hits = memory_hits
                 self.status.setText(f"{model} · отвечает…")
                 reply = await client.roleplay(
                     model,
                     [*history, {"role": "user", "content": message}],
                     context,
                     summary=summary,
+                    memories=memory_hits,
+                    length=window.layout_settings.value(
+                        self.character_key + "_length", "detailed", type=str
+                    ),
                     cpu=cpu,
                     adult_art=adult_art,
                     context_tokens=tokens,
@@ -358,10 +371,23 @@ class RoleplayChat(QWidget):
             if store is self.store:
                 if not retry:
                     self.message.clear()
+                self.context_stats = getattr(client, "context_stats", {})
                 self.render(store.history(self.slot, PAGE_SIZE))
                 self.status.setText(self.status.text() + f" · {model} · {tokens} токенов" + warning)
-        except Exception:
-            self.status.setText("Ответ не получен. Черновик можно отправить повторно.")
+        except Exception as exc:
+            if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+                reason = "Истекло время ожидания модели. Проверьте нагрузку и размер контекста."
+            elif isinstance(exc, httpx.HTTPStatusError):
+                reason = f"Движок отклонил запрос (HTTP {exc.response.status_code})."
+                if "context" in exc.response.text.lower():
+                    reason = "Превышено окно контекста модели. Сократите карточку или сообщение."
+            elif isinstance(exc, httpx.TransportError):
+                reason = "Прервалась связь с локальным движком. Проверьте доступную память."
+            elif isinstance(exc, ValueError):
+                reason = str(exc)[:240]
+            else:
+                reason = f"Ошибка чата ({type(exc).__name__})."
+            self.status.setText(reason + " Черновик сохранён в поле ввода.")
             raise
         finally:
             self.partial = ""

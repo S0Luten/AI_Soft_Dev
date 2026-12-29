@@ -97,6 +97,8 @@ class Projects:
         }
         saved = project.form
         self.form.load(default | saved)
+        if checkpoint.count():
+            self.use_render_profile()
         self.form.style.setText(saved.get("style", ""))
         self.form.tags.setChecked(bool(saved.get("tags")))
         self.form.automatic.setChecked(bool(saved.get("automatic")))

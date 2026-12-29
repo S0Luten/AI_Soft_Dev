@@ -1,8 +1,9 @@
+import re
 import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-PAGE_SIZE = 80
+PAGE_SIZE = 100
 
 
 class RoleplayStore:
@@ -19,6 +20,48 @@ class RoleplayStore:
             db.execute("""CREATE TABLE IF NOT EXISTS recaps (
                 slot INTEGER PRIMARY KEY REFERENCES chats(slot), cursor INTEGER NOT NULL,
                 summary TEXT NOT NULL)""")
+
+    def recall(self, slot, query, skip=4):
+        words = re.findall(r"[а-яёa-z0-9]{4,}", query.casefold())
+        ignored = set(
+            "когда почему какой какая было были помнишь напомни тогда сейчас просто меня тебя это этот расскажи давай что мы".split()
+        )
+        terms = list(dict.fromkeys(w[: max(4, len(w) - 2)] for w in words if w not in ignored))[
+            -10:
+        ]
+        if not terms:
+            return []
+        with self.connection() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='dialogue_fts'").fetchone():
+                db.execute("BEGIN IMMEDIATE")
+                if not db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='dialogue_fts'"
+                ).fetchone():
+                    db.execute(
+                        "CREATE VIRTUAL TABLE dialogue_fts USING fts5(content,content='messages',content_rowid='id')"
+                    )
+                    db.execute("INSERT INTO dialogue_fts(dialogue_fts) VALUES('rebuild')")
+                    for event in ("insert", "update", "delete"):
+                        body = ""
+                        if event != "insert":
+                            body += "INSERT INTO dialogue_fts(dialogue_fts,rowid,content) VALUES('delete',old.id,old.content);"
+                        if event != "delete":
+                            body += "INSERT INTO dialogue_fts(rowid,content) VALUES(new.id,new.content);"
+                        db.execute(
+                            f"CREATE TRIGGER dialogue_{event} AFTER {event} ON messages BEGIN {body} END"
+                        )
+            matches = db.execute(
+                """SELECT m.id,m.role,snippet(dialogue_fts,0,'','','…',32)
+                FROM dialogue_fts JOIN messages m ON m.id=dialogue_fts.rowid
+                WHERE dialogue_fts MATCH ? AND m.slot=? AND m.id <=
+                (SELECT id FROM messages WHERE slot=? ORDER BY id DESC LIMIT 1 OFFSET ?)
+                ORDER BY rank,m.id DESC LIMIT 8""",
+                (" OR ".join('"' + w + '"*' for w in terms), slot, slot, skip),
+            ).fetchall()
+            return [
+                ("Вы" if role == "user" else "Персонаж") + " · " + text[:280]
+                for _, role, text in sorted(matches)
+            ]
 
     def recap(self, slot):
         with self.connection() as db:
