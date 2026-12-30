@@ -2,12 +2,6 @@
   #error StudioVersion must be passed by build_installer.ps1
 #endif
 
-#ifdef WithEngines
-  #define AnimaTasks "animadeps"
-#else
-  #define AnimaTasks "starterimage or animadeps"
-#endif
-
 [Setup]
 AppId={{640EC688-BA48-4697-AAE7-1AC2BB866543}
 AppName=Sad0Loje SoftDev
@@ -57,14 +51,6 @@ begin
   Result := not FileExists(ExpandConstant('{app}\engines\llama.cpp\llama-server.exe'));
 end;
 
-function NeedsImageEngine: Boolean;
-begin
-  Result := not FileExists(ExpandConstant('{app}\engines\ComfyUI\ComfyUI\main.py')) and
-    not FileExists(ExpandConstant('{app}\engines\ComfyUI_windows_portable\ComfyUI\main.py')) and
-    not FileExists(ExpandConstant('{app}\engines\ComfyUI-package\ComfyUI\main.py')) and
-    not FileExists(ExpandConstant('{app}\engines\ComfyUI-package\ComfyUI_windows_portable\ComfyUI\main.py'));
-end;
-
 [Dirs]
 Name: "{app}\models\gguf"
 #ifdef WithEngines
@@ -92,8 +78,8 @@ Name: "starterimage"; Description: "{cm:StarterImage}"; Flags: unchecked
 Name: "animadeps"; Description: "{cm:AnimaDeps}"; Flags: unchecked
 
 [CustomMessages]
-russian.StarterImage=Скачать ComfyUI для NVIDIA и зависимости Anima (около 3,31 ГБ)
-english.StarterImage=Download ComfyUI for NVIDIA and Anima dependencies (about 3.31 GB)
+russian.StarterImage=После установки открыть загрузку ComfyUI + Anima (3,31 ГБ, нужно 10 ГБ)
+english.StarterImage=Open ComfyUI + Anima downloader after setup (3.31 GB, allow 10 GB)
 russian.AnimaDeps=Скачать энкодер и VAE для Anima (около 1,45 ГБ)
 english.AnimaDeps=Download the Anima text encoder and VAE (about 1.45 GB)
 russian.StarterText=Скачать стартовую модель Qwen 2.5 0.5B и движок для чата (около 520 МБ)
@@ -115,16 +101,11 @@ Source: "..\engines\ComfyUI\python_embeded\*"; DestDir: "{app}\engines\ComfyUI\p
 Source: "..\engines\ComfyUI\ComfyUI\*"; DestDir: "{app}\engines\ComfyUI\ComfyUI"; Excludes: "\.git\*,\.github\*,\.ci\*,\input\*,\output\*,\temp\*,\user\*,\custom_nodes\*,\models\*,\tests\*,\tests-unit\*,__pycache__,*.pyc,*.gguf,*.pt,*.pth,*.safetensors,*.log,*.sqlite*,extra_model_paths.yaml"; Flags: ignoreversion recursesubdirs createallsubdirs
 #endif
 #ifndef WithEngines
-Source: "https://github.com/ggml-org/llama.cpp/releases/download/b13741/llama-b13741-bin-win-cpu-x64.zip"; DestDir: "{app}\engines\llama.cpp"; DestName: "llama-win-cpu-x64.zip"; ExternalSize: 72878877; Hash: "dd28a4ee4d7915d3b41505f4d7319091707874d8fdfe9d1420a238f465793b03"; Tasks: startertext; Check: NeedsTextEngine; Flags: external download extractarchive ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist
+Source: "https://github.com/ggml-org/llama.cpp/releases/download/b13741/llama-b13741-bin-win-cpu-x64.zip"; DestDir: "{app}\engines\llama.cpp"; DestName: "llama-win-cpu-x64.zip"; ExternalSize: 27794963; Hash: "dd28a4ee4d7915d3b41505f4d7319091707874d8fdfe9d1420a238f465793b03"; Tasks: startertext; Check: NeedsTextEngine; Flags: external download extractarchive ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist
 Source: "..\dist\LocalAIStudio\_internal\PySide6\MSVCP140*.dll"; DestDir: "{app}\engines\llama.cpp"; Tasks: startertext; Flags: onlyifdoesntexist
 Source: "..\dist\LocalAIStudio\_internal\VCRUNTIME140*.dll"; DestDir: "{app}\engines\llama.cpp"; Tasks: startertext; Flags: onlyifdoesntexist
 #endif
 Source: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf"; DestDir: "{app}\models\gguf"; DestName: "qwen2.5-0.5b-instruct-q4_k_m.gguf"; ExternalSize: 491400032; Hash: "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"; Tasks: startertext; Flags: external download ignoreversion onlyifdoesntexist uninsneveruninstall
-#ifndef WithEngines
-Source: "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.50.0/ComfyUI_windows_portable_nvidia_cu126.7z"; DestDir: "{app}\engines\ComfyUI-package"; DestName: "ComfyUI_windows_portable_nvidia_cu126.7z"; ExternalSize: 7000000000; Hash: "13708eed38230bd4da56f689d46dea0e9308dcf487381baff997553f46b5d309"; Tasks: starterimage; Check: NeedsImageEngine; Flags: external download extractarchive ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist
-#endif
-Source: "https://huggingface.co/circlestone-labs/Anima/resolve/1bb9a04f43992ebb2ad28bcdb79bf14fc6ddf101/split_files/text_encoders/qwen_3_06b_base.safetensors"; DestDir: "{app}\models\text_encoders"; DestName: "qwen_3_06b_base.safetensors"; ExternalSize: 1192135096; Hash: "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba"; Tasks: {#AnimaTasks}; Flags: external download ignoreversion onlyifdoesntexist uninsneveruninstall
-Source: "https://huggingface.co/circlestone-labs/Anima/resolve/1bb9a04f43992ebb2ad28bcdb79bf14fc6ddf101/split_files/vae/qwen_image_vae.safetensors"; DestDir: "{app}\models\vae"; DestName: "qwen_image_vae.safetensors"; ExternalSize: 253806246; Hash: "a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f"; Tasks: {#AnimaTasks}; Flags: external download ignoreversion onlyifdoesntexist uninsneveruninstall
 Source: "..\docs\START.html"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\docs\INSTALL.ru.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "..\dist\LocalAIStudio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -136,12 +117,20 @@ Source: "..\scripts\detail_mask.py"; DestDir: "{app}\scripts"; Flags: ignorevers
 Source: "..\scripts\Export-Studio.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\docs\TAGS.ru.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 
+Source: "..\installer\Setup-Images.cmd"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
+Name: "{autoprograms}\Sad0Loje SoftDev - ComfyUI + Anima"; Filename: "{app}\LocalAIStudio.exe"; Parameters: "--components images"; Check: not IsPortable
 Name: "{autoprograms}\Sad0Loje SoftDev - Models"; Filename: "{app}\models"; Check: not IsPortable
 Name: "{autoprograms}\Sad0Loje SoftDev - {cm:Guide}"; Filename: "{app}\START.html"; Check: not IsPortable
 Name: "{autoprograms}\Sad0Loje SoftDev"; Filename: "{app}\LocalAIStudio.exe"; Check: not IsPortable
 Name: "{autodesktop}\Sad0Loje SoftDev"; Filename: "{app}\LocalAIStudio.exe"; Tasks: desktopicon; Check: not IsPortable
 
 [Run]
+#ifndef WithEngines
+Filename: "{app}\LocalAIStudio.exe"; Parameters: "--components images"; Tasks: starterimage; Flags: nowait runasoriginaluser skipifsilent
+Filename: "{app}\LocalAIStudio.exe"; Parameters: "--components anima"; Tasks: animadeps and not starterimage; Flags: nowait runasoriginaluser skipifsilent
+#else
+Filename: "{app}\LocalAIStudio.exe"; Parameters: "--components anima"; Tasks: animadeps; Flags: nowait runasoriginaluser skipifsilent
+#endif
 Filename: "{app}\START.html"; Description: "{cm:Guide}"; Flags: shellexec nowait postinstall skipifsilent unchecked
-Filename: "{app}\LocalAIStudio.exe"; Description: "{cm:LaunchProgram,Sad0Loje SoftDev}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\LocalAIStudio.exe"; Description: "{cm:LaunchProgram,Sad0Loje SoftDev}"; Flags: nowait postinstall skipifsilent unchecked

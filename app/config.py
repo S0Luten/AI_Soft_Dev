@@ -87,7 +87,9 @@ def packaged_comfy_dir(root: Path) -> Path:
     engines = root / "engines"
     original = engines / "ComfyUI"
     for folder in (
+        engines / "ComfyUI-verified",
         original,
+        engines / "ComfyUI_windows_portable",
         engines / "ComfyUI-package" / "ComfyUI_windows_portable",
         engines / "ComfyUI-package",
     ):
@@ -141,6 +143,15 @@ def load_settings(path: Path, defaults: Settings) -> Settings:
         and not (data["comfy_dir"] / "ComfyUI" / "main.py").is_file()
     ):
         data["comfy_dir"] = defaults.comfy_dir
+    if defaults.comfy_dir and defaults.comfy_dir.name == "ComfyUI-verified":
+        engines = defaults.comfy_dir.parent
+        if data.get("comfy_dir") in {
+            engines / "ComfyUI",
+            engines / "ComfyUI-package",
+            engines / "ComfyUI_windows_portable",
+            engines / "ComfyUI-package" / "ComfyUI_windows_portable",
+        }:
+            data["comfy_dir"] = defaults.comfy_dir
     return Settings.model_validate(defaults.model_dump() | data)
 
 

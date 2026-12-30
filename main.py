@@ -45,12 +45,17 @@ def main() -> int:
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--classic", action="store_true")
+    parser.add_argument("--components", choices=("images", "anima"))
     args = parser.parse_args()
     app = QApplication(sys.argv[:1])
     app.setApplicationName("Sad0Loje SoftDev")
     app.setOrganizationName("LocalAIStudio")
     app.setQuitOnLastWindowClosed(False)
     root = (args.workspace or application_dir()).resolve()
+    if args.components:
+        from ui.engine_setup import run_setup
+
+        return run_setup(root, args.components == "images")
     override = args.config or os.environ.get("LOCAL_AI_STUDIO_CONFIG")
     config = Path(override).resolve() if override else root / "studio-data" / "settings.yaml"
     defaults = workspace_defaults(root)
