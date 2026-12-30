@@ -82,6 +82,15 @@ async def test_series_freezes_character_and_seed(qtbot, tmp_path, monkeypatch, n
     window.worker.done.return_value = False
     await window.compose_series("Мира", True)
     jobs = [job[1] for job in window.pending]
+    from storage.projects import load_queue
+
+    first, second = window.pending
+    window.move_job(second[0], -1)
+    assert window.pending == [second, first]
+    assert load_queue(window.queue_file)[0] == window.pending
+    window.queue_paused = True
+    await window.run_queue()
+    assert window.pending == [second, first]
     assert len(jobs) == 2 and jobs[0].seed == jobs[1].seed >= 0
     assert all("синее пальто" in job.description for job in jobs)
     assert "У маяка" in model.await_args_list[0].args[0]

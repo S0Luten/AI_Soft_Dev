@@ -11,6 +11,7 @@ from pathlib import Path
 import httpx
 
 from clients.ollama import Ollama
+from clients.runtime import adaptive_context, commit_free, text_slot
 
 PREFIX = "llama.cpp · "
 
@@ -54,6 +55,8 @@ class LlamaCpp(Ollama):
             async with self.http.stream(
                 "POST", "/v1/chat/completions", json=body, timeout=300
             ) as r:
+                if r.is_error:
+                    await r.aread()
                 r.raise_for_status()
                 async for line in r.aiter_lines():
                     if line == "data: [DONE]":
@@ -79,11 +82,12 @@ class LlamaCpp(Ollama):
 
 @asynccontextmanager
 async def session(root, settings, selected, fallback, cpu):
+    requested = adaptive_context(settings.roleplay_context, commit_free())
     if not selected.startswith(PREFIX):
         async with httpx.AsyncClient(base_url=settings.ollama, trust_env=False, timeout=15) as http:
             client = Ollama(http)
             model = await client.roleplay_model(fallback, selected)
-            yield client, model, await client.context_window(model, settings.roleplay_context)
+            yield client, model, await client.context_window(model, requested)
         return
     path = inventory(root).get(selected)
     if not path:
@@ -114,7 +118,7 @@ async def session(root, settings, selected, fallback, cpu):
         "--parallel",
         "1",
         "-c",
-        str(settings.roleplay_context),
+        str(requested),
         "-ngl",
         "0" if cpu else "auto",
     ]
@@ -148,7 +152,7 @@ async def session(root, settings, selected, fallback, cpu):
                     except httpx.TransportError:
                         pass
                     await asyncio.sleep(0.35)
-            yield LlamaCpp(http), "studio", settings.roleplay_context
+            yield LlamaCpp(http), "studio", requested
     finally:
         if process.poll() is None:
             process.kill()
@@ -157,12 +161,12 @@ async def session(root, settings, selected, fallback, cpu):
 
 @asynccontextmanager
 async def prompt_session(window, selected):
-    if selected.startswith(PREFIX):
-        async with window.roleplay.inference:
+    async with window.roleplay.inference, text_slot(window):
+        if selected.startswith(PREFIX):
             async with session(
                 window.workspace, window.settings, selected, "", window.settings.cpu
             ) as (client, alias, _):
                 yield client, alias
-    else:
-        async with window.http(window.settings.ollama) as http:
-            yield Ollama(http), selected
+        else:
+            async with window.http(window.settings.ollama) as http:
+                yield Ollama(http), selected

@@ -1,6 +1,5 @@
 import asyncio
 import sqlite3
-from contextlib import nullcontext
 
 import httpx
 from PySide6.QtCore import Qt
@@ -19,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from clients.llamacpp import inventory, session
 from clients.ollama import RU_ROLEPLAY_MODEL
+from clients.runtime import http_message, text_slot
 from services.chat_json import Cast
 from services.chat_memory import update_recap
 from storage.projects import Character
@@ -99,7 +99,18 @@ class RoleplayPage(QTabWidget):
         if not approved or not available():
             return None
         slot = self.store.delete_chat(chat.slot)
-        for suffix in ("", "_title", "_memory", "_card", "_cast", "_auto", "_cpu", "_scene"):
+        for suffix in (
+            "",
+            "_title",
+            "_memory",
+            "_card",
+            "_cast",
+            "_auto",
+            "_cpu",
+            "_scene",
+            "_length",
+            "_draft",
+        ):
             prefs.remove(chat.character_key + suffix)
         prefs.remove(chat.model_key)
         self.removeTab(self.indexOf(chat))
@@ -198,10 +209,13 @@ class RoleplayChat(QWidget):
         self.context_stats = {}
         self.store = store
         self.context.setPlainText(store.context(self.slot))
-        self.message.clear()
+        self.message.setPlainText(
+            self.window.layout_settings.value(self.character_key + "_draft", "", type=str)
+        )
         self.render(store.history(self.slot, PAGE_SIZE))
 
     def render(self, history: list[dict[str, str]]) -> None:
+        self.variants = self.store.alternatives(self.slot)
         self.history.setPlainText(
             "\n\n".join(
                 ("Вы" if turn["role"] == "user" else "Персонаж") + "\n" + turn["content"]
@@ -313,7 +327,7 @@ class RoleplayChat(QWidget):
                 context += "\nДай другой вариант ответа с новым действием и формулировкой."
             async with (
                 self.inference,
-                window.gpu_lock if not cpu else nullcontext(),
+                text_slot(window),
                 session(window.workspace, settings, selected, fallback, cpu) as (
                     client,
                     model,
@@ -366,22 +380,25 @@ class RoleplayChat(QWidget):
                     if reply.strip() == retry[2].strip():
                         raise ValueError("Модель повторила ответ. Попробуйте продолжить ещё раз.")
                     reply = retry[2].rstrip() + "\n" + reply.removeprefix(retry[2]).strip()
-                store.edit_turn(self.slot, retry[0], retry[2], reply)
+                store.edit_turn(self.slot, retry[0], retry[2], reply, variant=True)
             else:
                 store.append_turn(self.slot, message, reply)
             if store is self.store:
                 if not retry:
                     self.message.clear()
+                    window.layout_settings.remove(self.character_key + "_draft")
                 self.context_stats = getattr(client, "context_stats", {})
                 self.render(store.history(self.slot, PAGE_SIZE))
-                self.status.setText(self.status.text() + f" · {model} · {tokens} токенов" + warning)
+                self.status.setText(
+                    self.status.text()
+                    + f" · {model} · {self.context_stats.get('window', tokens)} токенов"
+                    + warning
+                )
         except Exception as exc:
             if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
                 reason = "Истекло время ожидания модели. Проверьте нагрузку и размер контекста."
             elif isinstance(exc, httpx.HTTPStatusError):
-                reason = f"Движок отклонил запрос (HTTP {exc.response.status_code})."
-                if "context" in exc.response.text.lower():
-                    reason = "Превышено окно контекста модели. Сократите карточку или сообщение."
+                reason = http_message(exc)
             elif isinstance(exc, httpx.TransportError):
                 reason = "Прервалась связь с локальным движком. Проверьте доступную память."
             elif isinstance(exc, ValueError):

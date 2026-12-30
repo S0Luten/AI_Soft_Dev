@@ -330,6 +330,8 @@ class Ollama:
             "Отвечай только по-русски, включая мысли, действия и диалоги. Сохраняй имена собственные. "
             f"По умолчанию пиши {paragraphs} содержательных абзацев, если пользователь не попросил короче. "
             "Заверши мысль и оставь собеседнику возможность действовать. "
+            "Намерение персонажа — возможный ход, не факт. Не пересказывай план. Меняй настроение с опорой на события и не решай за собеседника. "
+            "Учитывай, у кого находятся предметы. Когда уместно, вернись к невыполненному обещанию, не повторяй перечень фактов. "
             "Reply as your character, preserve names and established facts, and adapt response length "
             "to the request. Write detailed multi-paragraph scenes when requested. Respond to what just happened with a specific action or "
             "line of dialogue. Match the character's voice and pace. Avoid repeating the latest "
@@ -414,15 +416,22 @@ class Ollama:
             "messages": len(history),
         }
         self.truncated = False
-        previous = next((m["content"] for m in reversed(messages) if m["role"] == "assistant"), "")
+        recent = [m["content"] for m in messages[-10:] if m["role"] == "assistant"][-4:]
 
         def repeated(reply):
             from difflib import SequenceMatcher
 
-            a, b = previous.casefold().split(), reply.casefold().split()
-            return (
-                min(len(a), len(b)) >= 22 and SequenceMatcher(None, a[:400], b[:400]).ratio() > 0.86
-            )
+            def words(text):
+                return [w.strip(".,!?—:«»*") for w in text.casefold().split()[:400]]
+
+            b = words(reply)
+            for prior in recent:
+                a = words(prior)
+                if len(b) >= 8 and a == b:
+                    return True
+                if min(len(a), len(b)) >= 22 and SequenceMatcher(None, a, b).ratio() > 0.86:
+                    return True
+            return False
 
         answer = await self.chat(model, system, history, cpu=cpu, on_text=on_text, options=options)
         if _drift(answer) or repeated(answer):
@@ -440,6 +449,10 @@ class Ollama:
             )
             if _drift(answer):
                 raise ValueError("Модель дважды сменила язык. Проверьте язык примеров в карточке.")
+            if repeated(answer):
+                raise ValueError(
+                    "Модель дважды повторила недавний ответ. Уточните действие или измените реплику."
+                )
         if self.truncated and auto_continue and not length.isdigit():
             budget = min(384, context_tokens - _cost(system) - 256)
             tail = _fit(answer, min(900, context_tokens - _cost(system) - budget - 200))
@@ -632,25 +645,34 @@ class Ollama:
         }
         if schema is not None:
             body["format"] = schema
-        if on_text:
-            body["stream"] = True
+        from clients.runtime import engine_message
+
+        body["stream"] = bool(on_text)
+        for attempt in range(2):
             content = ""
-            async with self.http.stream("POST", "/api/chat", json=body, timeout=300) as reply:
-                reply.raise_for_status()
-                async for line in reply.aiter_lines():
-                    if not line:
-                        continue
-                    chunk = json.loads(line)
-                    if "error" in chunk:
-                        raise ValueError("Ollama прервала ответ.")
-                    content += chunk.get("message", {}).get("content", "")
-                    on_text(content)
-                    if chunk.get("done") and content.strip():
-                        self.truncated = chunk.get("done_reason") == "length"
-                        return content.strip()
-            raise ValueError("Ответ Ollama не завершён.")
-        for attempt in range(3):
             try:
+                if on_text:
+                    async with self.http.stream(
+                        "POST", "/api/chat", json=body, timeout=300
+                    ) as reply:
+                        if reply.is_error:
+                            await reply.aread()
+                        reply.raise_for_status()
+                        async for line in reply.aiter_lines():
+                            if not line:
+                                continue
+                            chunk = json.loads(line)
+                            if "error" in chunk:
+                                raise ValueError(
+                                    engine_message("Ollama", chunk["error"])
+                                    or "Ollama прервала ответ."
+                                )
+                            content += chunk.get("message", {}).get("content", "")
+                            on_text(content)
+                            if chunk.get("done") and content.strip():
+                                self.truncated = chunk.get("done_reason") == "length"
+                                return content.strip()
+                    raise ValueError("Ответ Ollama не завершён.")
                 reply = await self.http.post("/api/chat", json=body, timeout=300)
                 payload = reply.raise_for_status().json()
                 content = payload["message"]["content"].strip()
@@ -658,13 +680,28 @@ class Ollama:
                     raise ValueError("Ollama вернул пустой ответ.")
                 return content
             except (httpx.TransportError, httpx.HTTPStatusError) as error:
-                if isinstance(error, httpx.HTTPStatusError) and (
-                    error.response.status_code not in {429, 500, 502, 503, 504}
-                ):
+                if attempt or content:
                     raise
-                if attempt == 2:
-                    raise
-                await asyncio.sleep(0.5 * (2**attempt))
+                if isinstance(error, httpx.HTTPStatusError):
+                    if error.response.status_code == 500:
+                        opts = body["options"]
+                        old = opts.get("num_ctx", 0)
+                        smaller = max(2048, old // 2)
+                        used = sum(_cost(m["content"]) for m in body["messages"]) + 160
+                        if (
+                            not engine_message("Ollama", error.response.text)
+                            or smaller >= old
+                            or used + 128 > smaller
+                            or any(m.get("images") for m in messages)
+                        ):
+                            raise
+                        opts["num_ctx"] = smaller
+                        opts["num_predict"] = min(opts.get("num_predict", 512), smaller - used)
+                        if on_text and hasattr(self, "context_stats"):
+                            self.context_stats.update(window=smaller, limit=opts["num_predict"])
+                    elif error.response.status_code not in {429, 502, 503, 504}:
+                        raise
+                await asyncio.sleep(0.5)
         raise AssertionError("Retry loop exhausted")
 
 

@@ -26,6 +26,7 @@ from app.schema import Lora
 from app.version import VERSION
 from clients.comfyui import Comfy
 from clients.ollama import Ollama
+from clients.runtime import text_slot
 from services.images import transform, vision_image
 from services.processes import diagnostics
 from services.workflow import checkpoints, choices
@@ -425,7 +426,7 @@ class Pages:
             model = self.prompt_model()
             message = {"role": "user", "content": question}
             try:
-                async with self.http(self.settings.ollama) as http:
+                async with text_slot(self), self.http(self.settings.ollama) as http:
                     reply = await Ollama(http).discuss(
                         model, [*history[-8:], message], cpu=self.settings.cpu
                     )
@@ -473,7 +474,7 @@ class Pages:
         self.statusBar().showMessage(f"Читаю изображение через {model or 'Ollama'}…")
         try:
             encoded = await asyncio.to_thread(vision_image, source)
-            async with self.http(self.settings.ollama) as http:
+            async with text_slot(self), self.http(self.settings.ollama) as http:
                 prompt = await Ollama(http).describe_image(
                     encoded,
                     model,

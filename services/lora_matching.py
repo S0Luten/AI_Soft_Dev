@@ -612,6 +612,12 @@ def match_loras(
         if len(chosen) >= AUTO_LIMIT:
             break
     factor = {1: 1, 2: 0.9, 3: 0.8}.get(len(chosen), 1)
+    # Reserve room for manual adapters without changing their user-set weights.
+    for attr in ("strength_model", "strength_clip"):
+        manual_load = sum(abs(getattr(adapter, attr)) for adapter in configured if adapter.enabled)
+        auto_load = sum(abs(getattr(m.lora, attr)) for _, m in chosen)
+        if auto_load:
+            factor = min(factor, max(0.35, (1.8 - manual_load) / auto_load))
     return [
         Match(
             m.lora.model_copy(

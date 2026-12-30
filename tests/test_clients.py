@@ -280,3 +280,34 @@ async def test_pending_cancel_is_targeted():
     ) as http:
         assert await Comfy(http).cancel("own")
     assert deleted == ["own"]
+
+
+async def test_low_memory_recovery():
+    import json
+
+    from clients.ollama import Ollama
+    from clients.runtime import release_idle
+
+    attempts = []
+
+    def handler(request):
+        if request.url.path == "/queue":
+            return httpx.Response(200, json={"queue_running": [1], "queue_pending": []})
+        assert request.url.path == "/api/chat"
+        body = json.loads(request.content)
+        attempts.append(body["options"]["num_ctx"])
+        if len(attempts) == 1:
+            return httpx.Response(500, json={"error": "failed to allocate buffer for kv cache"})
+        return httpx.Response(200, json={"message": {"content": "ok"}, "done": True})
+
+    async with httpx.AsyncClient(
+        base_url="http://localhost", transport=httpx.MockTransport(handler)
+    ) as http:
+        assert not await release_idle(http)
+        assert (
+            await Ollama(http).chat(
+                "test", "short", [], cpu=True, options={"num_ctx": 4096}, on_text=lambda t: None
+            )
+            == "ok"
+        )
+    assert attempts == [4096, 2048]

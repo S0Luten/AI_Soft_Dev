@@ -10,6 +10,7 @@ from app.schema import Generation, Lora
 from clients.comfyui import Comfy
 from clients.llamacpp import prompt_session
 from clients.ollama import Ollama
+from clients.runtime import text_slot
 from services.images import vision_image
 from services.lora_matching import Match, apply_matches, checkpoint_family, load_rules, match_loras
 from services.preflight import inspect_generation
@@ -328,7 +329,7 @@ class Projects:
         self.frame_review = None
         model = self.preferences.fields["vision_model"].currentText().strip()
         image = await asyncio.to_thread(vision_image, path)
-        async with self.http(self.settings.ollama) as http:
+        async with text_slot(self), self.http(self.settings.ollama) as http:
             text = await Ollama(http).check_frame(model, image, description, cpu=self.settings.cpu)
         if path == self.result:
             self.frame_review = (path, text)

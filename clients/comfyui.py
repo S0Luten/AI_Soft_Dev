@@ -35,6 +35,13 @@ class Comfy:
         return await self.json("GET", "/object_info")
 
     async def submit(self, graph: dict) -> str:
+        from clients.runtime import commit_free
+
+        reserve = commit_free()
+        if reserve is not None and reserve < 0.75:
+            raise RuntimeError(
+                f"Осталось {reserve:.2f} ГБ резерва памяти Windows. Закройте тяжёлые программы или выгрузите текстовую модель и повторите генерацию."
+            )
         result = await self.json(
             "POST", "/prompt", json={"prompt": graph, "client_id": self.client_id}
         )
@@ -117,6 +124,28 @@ class Comfy:
         status = entry.get("status", {})
         if status.get("status_str") == "error":
             for event, details in status.get("messages", []):
+                if event == "execution_error":
+                    cause = str(
+                        details.get("exception_message", "")
+                        if isinstance(details, dict)
+                        else details
+                    ).lower()
+                    if any(
+                        term in cause
+                        for term in (
+                            "defaultcpuallocator",
+                            "not enough memory",
+                            "alloc_cpu",
+                            "paging file",
+                        )
+                    ):
+                        raise GenerationError(
+                            "ComfyUI: недостаточно системной памяти. Завершите лишние программы и выгрузите модели."
+                        )
+                    if "hostbuffer.read_file_slice" in cause:
+                        raise GenerationError(
+                            "ComfyUI: ошибка чтения весов. Проверьте доступность диска, файл модели и свободную память."
+                        )
                 if event == "execution_error" and any(
                     x in str(details).lower()
                     for x in ("out of memory", "outofmemoryerror", "allocation on device")

@@ -21,6 +21,24 @@ class RoleplayStore:
                 slot INTEGER PRIMARY KEY REFERENCES chats(slot), cursor INTEGER NOT NULL,
                 summary TEXT NOT NULL)""")
 
+            db.execute("""CREATE TABLE IF NOT EXISTS alternatives (
+                id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                body TEXT NOT NULL)""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS clear_alternatives AFTER INSERT ON messages
+                BEGIN DELETE FROM alternatives WHERE EXISTS
+                (SELECT 1 FROM messages WHERE id=alternatives.message_id AND slot=NEW.slot); END""")
+
+    def alternatives(self, slot):
+        with self.connection() as db:
+            return [
+                r[0]
+                for r in db.execute(
+                    """SELECT body FROM alternatives
+                WHERE message_id=(SELECT max(id) FROM messages WHERE slot=?) ORDER BY id DESC""",
+                    (slot,),
+                )
+            ]
+
     def recall(self, slot, query, skip=4):
         words = re.findall(r"[а-яёa-z0-9]{4,}", query.casefold())
         ignored = set(
@@ -158,20 +176,47 @@ class RoleplayStore:
         with self.connection() as db:
             return db.execute("SELECT count(*) FROM messages WHERE slot=?", (slot,)).fetchone()[0]
 
-    def edit_turn(self, slot, index, expected, content):
+    def edit_turn(self, slot, index, expected, content, *, variant=False):
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                "SELECT id,content FROM messages WHERE slot=? ORDER BY id LIMIT 1 OFFSET ?",
+                "SELECT id,content,role FROM messages WHERE slot=? ORDER BY id LIMIT 1 OFFSET ?",
                 (slot, index),
             ).fetchone()
             if index < 0 or not row or row[1] != expected or not content.strip():
                 raise ValueError("История изменилась. Выберите сообщение ещё раз.")
+            if variant:
+                if (
+                    row[2] != "assistant"
+                    or row[0]
+                    != db.execute("SELECT max(id) FROM messages WHERE slot=?", (slot,)).fetchone()[
+                        0
+                    ]
+                ):
+                    raise ValueError("Можно заменить только последний ответ.")
+                if content.strip() == expected.strip():
+                    return
+                db.execute(
+                    "DELETE FROM alternatives WHERE message_id=? AND body IN (?,?)",
+                    (row[0], expected, content.strip()),
+                )
+                db.execute(
+                    "INSERT INTO alternatives(message_id,body) VALUES (?,?)", (row[0], expected)
+                )
+                db.execute(
+                    "DELETE FROM alternatives WHERE id IN (SELECT id FROM alternatives WHERE message_id=? ORDER BY id DESC LIMIT -1 OFFSET 5)",
+                    (row[0],),
+                )
+            else:
+                db.execute(
+                    "DELETE FROM alternatives WHERE message_id IN (SELECT id FROM messages WHERE slot=?)",
+                    (slot,),
+                )
             db.execute(
                 "UPDATE messages SET content=? WHERE slot=? AND id=?",
                 (content.strip(), slot, row[0]),
             )
-            db.execute("DELETE FROM recaps WHERE slot=?", (slot,))
+            db.execute("DELETE FROM recaps WHERE slot=? AND cursor>=?", (slot, row[0]))
 
     def append_message(self, slot: int, role: str, content: str) -> None:
         with self.connection() as db:

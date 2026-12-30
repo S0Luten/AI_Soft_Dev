@@ -8,7 +8,7 @@ from pathlib import Path
 
 import httpx
 from PIL import Image
-from PySide6.QtCore import QFile, QObject, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QFile, QObject, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import (
@@ -210,9 +210,19 @@ class StudioBridge(QObject):
                 return
             _, mode, _, name = identifier.split(":", 3)
             if str(int(self.window.project_mode)) == mode and self.valid_cover(name):
-                self.window.spawn(
-                    self.load_thumbnail(identifier, self.cover_path(name), self.window.library)
-                )
+                path = self.cover_path(name)
+                if (
+                    not path.is_file()
+                    and getattr(self, "cover_library", None) is self.window.library
+                ):
+                    if name in self.examples:
+                        candidate = Path(self.examples[name])
+                        root = self.window.library.path.resolve().parent
+                        if candidate.is_absolute():
+                            path = candidate
+                        elif (root / candidate).resolve().is_relative_to(root):
+                            path = root / candidate
+                self.window.spawn(self.load_thumbnail(identifier, path, self.window.library))
             return
         gallery = self.window.gallery
         for index in range(gallery.count()):
@@ -239,7 +249,10 @@ class StudioBridge(QObject):
         self.measuring = False
         self.restore_warning = ""
         self.previous_busy = False
-        self.restarted = set()
+        self.restarted = {}
+        self.draft_timer = QTimer(self)
+        self.draft_timer.setSingleShot(True)
+        self.draft_timer.timeout.connect(self.save_draft)
         self.download_task = None
         self.download = {}
         self.setup_revision = 0
@@ -335,9 +348,34 @@ class StudioBridge(QObject):
 
     async def measure(self):
         try:
+            from clients.runtime import adaptive_context, commit_free
+
             self.hardware = await asyncio.to_thread(sample)
+            free = commit_free()
+            if free is not None:
+                self.hardware.update(
+                    commitFree=round(free, 1),
+                    chatCap=adaptive_context(self.window.settings.roleplay_context, free),
+                )
         finally:
             self.measuring = False
+
+    def save_draft(self):
+        w = self.window
+        if w.closing.is_set() or w.project_mode != self.draft_mode:
+            return
+        try:
+            w.save_project()
+        except (ValueError, OSError) as exc:
+            w.error(exc)
+
+    async def recover_engine(self, engine):
+        w = self.window
+        w.statusBar().showMessage(f"{engine}: восстанавливаю остановившийся движок…")
+        await w.processes.start(engine, w.settings)
+        await asyncio.sleep(5)
+        if not w.closing.is_set():
+            await w.discover()
 
     async def monitor(self):
         while not self.window.closing.is_set():
@@ -362,9 +400,17 @@ class StudioBridge(QObject):
                 and not w.closing.is_set()
             ):
                 for engine, proc in list(w.processes.owned.items()):
-                    if engine not in self.restarted and proc.poll() not in (0, None):
-                        self.restarted.add(engine)
-                        w.spawn(w.processes.start(engine, w.settings))
+                    now = asyncio.get_running_loop().time()
+                    history = [t for t in self.restarted.get(engine, []) if now - t < 600]
+                    self.restarted[engine] = history
+                    if (
+                        proc.poll() not in (0, None)
+                        and len(history) < 2
+                        and (not history or now - history[-1] >= 60)
+                        and not w.gpu_lock.locked()
+                    ):
+                        self.restarted[engine] = [*history, now]
+                        w.spawn(self.recover_engine(engine))
             await asyncio.sleep(5)
 
     def restore_frame(self, row):
@@ -512,6 +558,9 @@ class StudioBridge(QObject):
                 "cast": chat.cast().model_dump()
                 if self.page == "roleplay" and chat.slot == self.active_chat
                 else None,
+                "variants": getattr(chat, "variants", [])
+                if self.page == "roleplay" and chat.slot == self.active_chat
+                else [],
                 "draft": chat.message.toPlainText(),
                 "busy": not chat.send.isEnabled(),
                 "status": chat.status.text(),
@@ -563,12 +612,20 @@ class StudioBridge(QObject):
         feedback_key = (window.library, fields["checkpoint"], window.gallery.count())
         if getattr(self, "feedback_key", None) != feedback_key:
             self.feedback = window.library.feedback(fields["checkpoint"])
+            self.examples = self.feedback.pop("_examples", {})
+            self.cover_library = window.library
             self.feedback_key = feedback_key
         return json.dumps(
             {
                 "qualityWarning": getattr(self, "quality_warning", ""),
                 "feedback": self.feedback,
                 "version": VERSION,
+                "recentErrors": [
+                    item
+                    for item in getattr(window, "recent_errors", [])
+                    if item["mode"] == window.project_mode
+                ],
+                "recoveries": {k: len(v) for k, v in self.restarted.items()},
                 "page": self.page,
                 "setupRevision": self.setup_revision,
                 "diskUsage": self.disk_usage if self.page == "settings" else None,
@@ -594,6 +651,7 @@ class StudioBridge(QObject):
                 "downloading": bool(self.download_task and not self.download_task.done()),
                 "theme": window.settings.theme,
                 "fields": fields,
+                "tagTarget": prompt_profile(fields["checkpoint"], tags=True).tag_count,
                 "checkpointProfile": prompt_profile(fields["checkpoint"]).name,
                 "generationPreset": generation_preset(fields["checkpoint"]),
                 "creative": window.layout_settings.value("creative_prompt", False, type=bool),
@@ -728,6 +786,7 @@ class StudioBridge(QObject):
                 "pending": len(window.pending),
                 "queuePaused": window.queue_paused,
                 "inspection": window.generation_inspection() if self.page == "generation" else None,
+                "namedCards": [c.name for c in window.named_cards(fields["description"])],
                 "characters": [card.model_dump() for card in window.project.characters],
                 "otherCards": [card.name for card in window.other_space_cards()]
                 if self.page == "project"
@@ -1183,6 +1242,12 @@ class StudioBridge(QObject):
                 self.window.layout_settings.setValue(
                     "notebook_" + str(self.window.project_mode), raw
                 )
+            elif action == "clear_errors":
+                self.window.recent_errors = [
+                    item
+                    for item in getattr(self.window, "recent_errors", [])
+                    if item["mode"] != self.window.project_mode
+                ]
             elif action == "measure" and not self.measuring:
                 self.measuring = True
                 self.window.spawn(self.measure())
@@ -1233,6 +1298,11 @@ class StudioBridge(QObject):
                     widget.setCurrentText(str(value))
                 else:
                     widget.setText(str(value))
+            elif action == "pause_queue":
+                self.window.queue_paused = True
+            elif action == "move_job":
+                identifier, step = json.loads(raw)
+                self.window.move_job(identifier, int(step))
             elif action == "remove_pending":
                 self.window.remove_job(json.loads(raw))
             else:
@@ -1337,6 +1407,8 @@ class StudioBridge(QObject):
             elif isinstance(field, QPlainTextEdit):
                 if field.toPlainText() != value:
                     field.setPlainText(value)
+                    self.draft_mode = window.project_mode
+                    self.draft_timer.start(1400)
             elif isinstance(field, QLineEdit):
                 field.setText(str(value))
             else:
@@ -1450,12 +1522,21 @@ class StudioBridge(QObject):
             self.window.layout_settings.setValue(
                 chat.character_key + "_" + action, str(value)[:4000]
             )
-        elif action in {"edit_turn", "regenerate", "draw_turn"} and chat.send.isEnabled():
+        elif (
+            action in {"edit_turn", "regenerate", "draw_turn", "variant"} and chat.send.isEnabled()
+        ):
             index, replacement = value
             history = chat.store.history(slot)
             if not 0 <= index < len(history):
                 raise ValueError("Реплика не найдена.")
-            if action == "edit_turn":
+            if action == "variant":
+                if replacement not in chat.store.alternatives(slot):
+                    raise ValueError("Вариант устарел.")
+                chat.store.edit_turn(
+                    slot, index, history[index]["content"], replacement, variant=True
+                )
+                chat.render(chat.store.history(slot, 80))
+            elif action == "edit_turn":
                 chat.store.edit_turn(slot, index, history[index]["content"], replacement)
                 chat.render(chat.store.history(slot, 80))
             elif action == "draw_turn":
@@ -1471,6 +1552,7 @@ class StudioBridge(QObject):
             chat.context.setPlainText(value)
         elif action == "draft" and chat.send.isEnabled():
             chat.message.setPlainText(value)
+            self.window.layout_settings.setValue(chat.character_key + "_draft", value)
         elif action == "send" and chat.send.isEnabled():
             chat.submit()
         elif action == "save":

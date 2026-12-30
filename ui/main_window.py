@@ -270,13 +270,23 @@ class Window(QMainWindow, Pages, Projects):
     def error(self, error: BaseException) -> None:
         logging.warning("Operation failed: %s", type(error).__name__)
         if isinstance(error, httpx.HTTPStatusError):
-            message = f"API: HTTP {error.response.status_code}"
+            from clients.runtime import http_message
+
+            message = http_message(error)
         elif isinstance(error, httpx.TransportError):
             message = "Локальный API недоступен. Проверьте адрес и состояние движка."
         elif isinstance(error, (ValueError, GenerationError, TimeoutError)):
             message = str(error) or "Превышено время ожидания."
         else:
             message = f"Ошибка: {type(error).__name__}"
+        self.recent_errors = [
+            {
+                "at": time.strftime("%H:%M:%S"),
+                "text": message[:250],
+                "mode": getattr(self, "project_mode", False),
+            },
+            *getattr(self, "recent_errors", []),
+        ][:10]
         self.statusBar().showMessage(message)
 
     def http(self, endpoint: str) -> httpx.AsyncClient:
@@ -531,12 +541,45 @@ class Window(QMainWindow, Pages, Projects):
                 active.append(Match(item, "", item.trigger or (rule.trigger if rule else "")))
         return active
 
+    def named_cards(self, description):
+        import re
+
+        text = description.casefold().replace("ё", "е")
+        found = []
+        for item in sorted(self.project.characters, key=lambda c: -len(c.name)):
+            name = item.name.strip().casefold().replace("ё", "е")
+            if not name:
+                continue
+            pattern = r"(?<!\w)" + re.escape(name) + r"(?!\w)"
+            if any(
+                not re.search(r"\b(?:без|не|without|no)\s+$", text[: m.start()])
+                for m in re.finditer(pattern, text)
+            ):
+                found.append(item)
+                if len(found) == 3:
+                    break
+            text = re.sub(pattern, " ", text)
+        return found
+
     def automatic_loras(self) -> list[Match]:
         if not self.auto_lora:
             return []
         fields = self.form.fields
+        from dataclasses import replace
+
+        rules = self.lora_rules
+        aliases = {
+            c.lora: c.name for c in self.named_cards(fields["description"].toPlainText()) if c.lora
+        }
+        if aliases:
+            rules = [
+                replace(r, aliases=(aliases[r.name], *r.aliases), topic="character")
+                if r.name in aliases
+                else r
+                for r in rules
+            ]
         return match_loras(
-            self.lora_rules,
+            rules,
             fields["checkpoint"].currentText(),
             fields["positive"].toPlainText(),
             fields["description"].toPlainText(),
@@ -675,6 +718,10 @@ class Window(QMainWindow, Pages, Projects):
             enriched = description
             prompt_refs = references
             names = recognized_names(description) if transcript is None else []
+            if transcript is None:
+                for local in self.named_cards(description):
+                    enriched += f"\nCharacter reference: {local.name}, {local.visual[:800]}. Explicit user changes take priority."
+                    names = [n for n in names if n.casefold() != local.name.casefold()]
             for name in names:
                 _, series, visual = CHARACTERS[name]
                 enriched += f"\nCharacter reference: {name} ({series}), {visual}. User changes take priority."
@@ -905,6 +952,19 @@ class Window(QMainWindow, Pages, Projects):
             identifier = item.data(Qt.ItemDataRole.UserRole)
             self.remove_job(identifier)
 
+    def move_job(self, identifier, step):
+        index = next((i for i, job in enumerate(self.pending) if job[0] == identifier), -1)
+        if index < 0 or step not in (-1, 1) or not 0 <= index + step < len(self.pending):
+            return
+        jobs = self.pending
+        jobs.insert(index + step, jobs.pop(index))
+        try:
+            self.persist_queue()
+        except OSError:
+            jobs.insert(index, jobs.pop(index + step))
+            raise
+        self.show_queue()
+
     def remove_job(self, identifier: str) -> None:
         previous = self.pending
         self.pending = [task for task in previous if task[0] != identifier]
@@ -971,7 +1031,7 @@ class Window(QMainWindow, Pages, Projects):
         self.show_image(path, seed)
 
     async def run_queue(self) -> None:
-        while self.pending:
+        while self.pending and not self.queue_paused:
             self.active_job = self.pending.pop(0)
             _, settings, edit_input = self.active_job
             try:
@@ -1050,6 +1110,8 @@ class Window(QMainWindow, Pages, Projects):
                     key = "eta/" + settings.checkpoint.replace("/", "_")
                     seconds = time.monotonic() - started
                     self.layout_settings.setValue(key, seconds / settings.steps)
+                    profile, samples = self.time_samples(settings)
+                    self.layout_settings.setValue(profile, json.dumps(samples[-6:] + [seconds]))
 
                 self.statusBar().showMessage(state)
                 if state == "COMPLETED":
@@ -1118,6 +1180,26 @@ class Window(QMainWindow, Pages, Projects):
         self.statusBar().showMessage(state)
         self.update_timing()
 
+    def time_samples(self, job):
+        import hashlib
+
+        profile = [
+            job.checkpoint,
+            job.width,
+            job.height,
+            job.batch_size,
+            job.hires,
+            job.sampler,
+            job.scheduler,
+            job.steps,
+        ]
+        key = "timing/" + hashlib.sha256(json.dumps(profile).encode()).hexdigest()
+        try:
+            values = json.loads(self.layout_settings.value(key, "[]", type=str))
+            return key, [v for v in values[-7:] if isinstance(v, (int, float)) and 0 < v < 86400]
+        except (ValueError, TypeError):
+            return key, []
+
     def update_timing(self) -> None:
         if self.generation_started is None:
             return
@@ -1135,7 +1217,17 @@ class Window(QMainWindow, Pages, Projects):
                 average = self.layout_settings.value(
                     "eta/" + job.checkpoint.replace("/", "_"), 0, type=float
                 )
-                if average:
+                _, samples = self.time_samples(job)
+                if samples and job.batch_count == 1:
+                    from statistics import median
+
+                    left = int(median(samples) - now + self.generation_started)
+                    remaining = (
+                        f"По {len(samples)} замерам ≈ {duration(left)}"
+                        if left > 0
+                        else "Дольше обычного · ждём первый шаг"
+                    )
+                elif average and job.batch_count == 1:
                     remaining = f"По последнему кадру ≈ {duration(max(1, int(average * job.steps - now + self.generation_started)))}"
         else:
             remaining = f"Осталось ≈ {duration(estimate)} (текущий пакет)"

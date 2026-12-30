@@ -38,6 +38,14 @@ def check_frame(data):
             return "Почти весь кадр чёрный. Если это не задумано, проверьте VAE и экспозицию."
         if sum(hist[-6:]) > pixels * 0.945:
             return "Почти весь кадр белый. Возможен пересвет, проверьте CFG и VAE."
+        if sum(hist[:12]) > pixels * 0.80:
+            return (
+                "Больше 80% кадра в глубоких тенях. Если это не ночная сцена, проверьте освещение."
+            )
+        if sum(hist[-12:]) > pixels * 0.80:
+            return "Больше 80% кадра почти белые. Проверьте освещение, если не планировали светлый фон."
+        if max(ImageStat.Stat(sample).stddev) < 6:
+            return "Очень низкий контраст. Проверьте VAE и силу LoRA, если кадр выглядит выцветшим."
         if min(frame.size) >= 96:
             x, y = frame.width // 2, frame.height // 2
             tile = frame.crop((x - 48, y - 48, x + 48, y + 48)).convert("RGB")

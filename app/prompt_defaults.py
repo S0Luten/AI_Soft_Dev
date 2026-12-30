@@ -207,6 +207,16 @@ def automatic_negative(
         ({"monochrome", "grayscale", "greyscale", "black and white"}, ("color bleed",)),
         ({"colored manga", "full color"}, ("unintentional grayscale",)),
     )
+    if {"1girl", "1boy"} <= tags or any(
+        re.fullmatch(r"[2-9]\d*(?:girls|boys|people)", t) for t in tags
+    ):
+        result.extend(("fused bodies", "merged faces", "shared torso"))
+    if tags & {"hug", "hugging", "embrace", "holding hands", "dancing together"}:
+        result.extend(("fused arms", "disconnected hands"))
+    if tags & {"crossed arms", "arms behind back", "hands behind head", "arms up"}:
+        result.extend(("dislocated shoulders", "extra elbows"))
+    if tags & {"lying on side", "lying on back", "lying on stomach", "reclining"}:
+        result.extend(("twisted torso", "disconnected limbs"))
     for triggers, exclusions in groups:
         if tags & triggers:
             result.extend(exclusions)

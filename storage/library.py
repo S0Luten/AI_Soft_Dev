@@ -50,21 +50,56 @@ class Library:
 
         scores = {}
         settings = Counter()
+        attempts = Counter()
+        signals = Counter()
+        wins = Counter()
+        examples = {}
         reasons = Counter()
         sizes = Counter()
         combos = Counter()
         count = 0
         with self.connection() as db:
             for row in db.execute(
-                "SELECT f.*,i.metadata FROM feedback f JOIN images i ON f.image_id=i.id"
+                "SELECT f.*,i.metadata,i.path FROM feedback f JOIN images i ON f.image_id=i.id"
             ):
                 scores[row["image_id"]] = [row["score"], row["reason"]]
                 params = json.loads(row["metadata"])
+                if row["score"] >= 4 and row["path"] and params.get("checkpoint"):
+                    names = ["checkpoint:" + params["checkpoint"]]
+                    names.extend(
+                        adapter["name"]
+                        for adapter in params.get("loras", [])
+                        if adapter.get("enabled", True) and adapter.get("name")
+                    )
+                    for name in names:
+                        if name not in examples or examples[name][0] < row["score"]:
+                            examples[name] = (row["score"], row["path"])
                 if params.get("checkpoint") != checkpoint:
                     continue
                 count += 1
+                tags = {
+                    t.strip().lower().replace("_", " ")
+                    for t in (params.get("positive") or "").split(",")[:80]
+                    if 2 <= len(t.strip()) <= 45
+                }
+                features = {("tag", t) for t in tags}
+                features.update(
+                    ("lora", lora["name"])
+                    for lora in params.get("loras", [])
+                    if lora.get("enabled", True) and lora.get("name")
+                )
+                signals.update(features)
+                if row["score"] >= 4:
+                    wins.update(features)
                 if row["reason"]:
                     reasons[row["reason"]] += 1
+                key = (
+                    params.get("steps"),
+                    params.get("cfg"),
+                    params.get("sampler", ""),
+                    params.get("scheduler", ""),
+                )
+                attempts[key] += 1
                 if row["score"] >= 4 and params.get("steps") and params.get("cfg"):
                     if params.get("width") and params.get("height"):
                         sizes[f"{params['width']} × {params['height']}"] += 1
@@ -85,13 +120,25 @@ class Library:
                             params.get("scheduler", ""),
                         )
                     ] += 1
-        top = settings.most_common(1)
+        top = sorted(
+            ((k, n) for k, n in settings.items() if n >= 3),
+            key=lambda item: ((item[1] + 1) / (attempts[item[0]] + 2), item[1]),
+            reverse=True,
+        )
+
         return {
             "sizes": [item for item in sizes.most_common(2) if count >= 5 and item[1] >= 3],
             "bundles": [item for item in combos.most_common(2) if count >= 5 and item[1] >= 3],
             "scores": scores,
             "count": count,
             "reasons": reasons.most_common(3),
+            "signals": [
+                [kind, name, wins[(kind, name)], n]
+                for (kind, name), n in signals.most_common(160)
+                if n >= 4 and (wins[(kind, name)] / n >= 0.75 or wins[(kind, name)] / n <= 0.25)
+            ],
+            "_examples": {k: v[1] for k, v in examples.items()},
+            "attempts": attempts[top[0][0]] if top else 0,
             "best": top[0] if count >= 5 and top and top[0][1] >= 3 else None,
         }
 

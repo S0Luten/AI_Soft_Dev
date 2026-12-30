@@ -1,3 +1,4 @@
+import {readScene} from "./scene-language.mjs";
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -1122,6 +1123,40 @@ function Lighting({data,field}){
   </div></details>
 }
 
+function RussianScene({data,field,pinTags}){
+  const f=data.fields;
+  const parsed=React.useMemo(()=>readScene(f.description||""),[f.description]);
+  const [backup,setBackup]=useState(null);
+  if(!parsed.yes.length&&!parsed.no.length&&!backup)return null;
+  function apply(){
+    setBackup({positive:f.positive,negative:f.negative,region_grid:f.region_grid||"",region_left:f.region_left||"",region_right:f.region_right||""});
+    const old=f.positive.split(",").map(t=>t.trim()).filter(t=>t&&!parsed.no.includes(normalTag(t)));
+    if(parsed.texts){
+      field("region_grid",JSON.stringify({columns:2,strength:.85,texts:parsed.texts}));
+      field("region_left","");field("region_right","");
+    }
+    pinTags(prev=>prev.filter(t=>!parsed.no.includes(normalTag(t))&&(!parsed.texts||normalTag(t)!=="solo")));
+    field("positive",[...new Set([...parsed.yes,...old.filter(t=>!parsed.texts||normalTag(t)!=="solo")])].join(", "));
+    field("negative",[...new Set([...f.negative.split(",").map(t=>t.trim()).filter(Boolean),...parsed.no])].join(", "));
+  }
+  return <details className="lora-picker"><summary>Разбор описания · {parsed.texts?"две области":parsed.yes.length+" признаков"}</summary><div className="flow">
+    <small>Локальный словарь распознаёт часть выражений. Проверьте найденные признаки перед применением.</small>
+    {parsed.yes.length>0&&<small>В кадре · {parsed.yes.join(", ")}</small>}
+    {parsed.no.length>0&&<small>Исключить · {parsed.no.join(", ")}</small>}
+    {parsed.texts&&<><small>Слева · {parsed.texts[0]}</small><small>Справа · {parsed.texts[1]}</small><small>Заменит текущую разметку. Уберите из общего промпта индивидуальные признаки персонажей.</small></>}
+    <button disabled={!parsed.yes.length&&!parsed.no.length} onClick={apply}>{parsed.texts?"Добавить теги и заменить зоны":"Применить теги и исключения"}</button>
+    {backup&&<button onClick={()=>{Object.entries(backup).forEach(([k,v])=>field(k,v));setBackup(null)}}>Вернуть промпты и зоны</button>}
+  </div></details>
+}
+
+function Relations({summary}){
+  const pairs=(summary||"").split("\n").map(line=>line.match(/^Связь · (.+?) · (\d+)\/(\d+)\/(\d+) · (.+)$/)).filter(Boolean);
+  return <details className="lora-picker"><summary>Отношения · {pairs.length}</summary><div className="flow">
+    <small>Оценки модели по событиям чата. Обновляются вместе с автоматическим резюме.</small>
+    {pairs.map(([line,name,...rest],i)=><article key={i}><strong>{name}</strong>{["Доверие","Симпатия","Напряжение"].map((k,j)=><label className="bond-line" key={k}>{k}<meter min="0" max="100" value={Number(rest[j])}/>{rest[j]}</label>)}<small>{rest[3]}</small></article>)}
+  </div></details>
+}
+
 function SceneBuilder({studio,pinTags}){
   const {book,record,field,snapshot:d}=studio;
   const [initial]=useState(()=>studio.transfer?.current?.adult===d.adult?studio.transfer.current:null);
@@ -1277,6 +1312,10 @@ function ResourcePanel({studio}){
   const pixels=d.fields.width*d.fields.height*d.fields.batch_size*d.fields.hires**2;
   return <details className="lora-picker"><summary>Ресурсы · {(pixels/1e6).toFixed(2)} Мп на пакет</summary><div className="flow">
     <Resources stats={h}/>
+    {h.commitFree!=null&&<small>Резерв памяти Windows · {h.commitFree} ГиБ. Лимит контекста при таком резерве · {h.chatCap} токенов.</small>}
+    {d.recentErrors?.length>0&&<><strong>Последние ошибки сеанса</strong>{d.recentErrors.map((e,i)=><small key={i}>{e.at} · {e.text}</small>)}<button onClick={()=>send("clear_errors")}>Очистить список</button></>}
+    {Object.entries(d.recoveries||{}).map(([name,n])=><small key={name}>{name} · попыток восстановления {n}</small>)}
+    {h.vramTotal>0&&h.vramTotal-h.vram<1024&&<small>Осталось меньше 1 ГиБ VRAM. При смене модели можно выгрузить свободный ComfyUI.</small>}
     {Number.isFinite(free)&&<small>Свободно RAM по последнему замеру · {free.toFixed(1)} ГиБ{free<2?" · закройте лишние программы перед запуском модели":""}</small>}
     {(pixels>1400000||d.fields.batch_count>1)&&<button onClick={()=>{for(const key of ["batch_count","batch_size","hires"])studio.field(key,1)}}>Один кадр без второго прохода</button>}
     <div className="inline"><button onClick={()=>send("measure")}>Обновить замер</button><button disabled={d.generationBusy} onClick={()=>send("release_vram")}>Выгрузить модели ComfyUI</button></div>
@@ -1297,7 +1336,13 @@ function StoryControls({entry,slot,chat}){
     </fieldset></details>
 }
 
-function FrameCheck({data,field,pinned}){
+function FrameCheck({data,field,pinned,studio,pinTags}){
+  const model=data.fields.checkpoint;
+  const dictionaries=studio.book.dictionaries||{};
+  const [rules,setRules]=useState(dictionaries[model]||"");
+  const pairs=rules.split(/\r?\n/).filter(s=>s.trim()).map(s=>s.split("=").map(t=>t.trim()));
+  const valid=pairs.every(p=>p.length===2&&p.every(t=>t&&!/[,()[\]<>:;]/.test(t)));
+  const glossary=new Map(valid?pairs.map(([a,b])=>[a.toLowerCase(),b]):[]);
   const [backup,setBackup]=useState(null);
   const {positive,negative}=data.fields;
   const tags=positive.split(",").map(t=>t.trim()).filter(Boolean);
@@ -1308,10 +1353,12 @@ function FrameCheck({data,field,pinned}){
   const group=(keys.includes("1girl")&&keys.includes("1boy"))||keys.some(k=>groupCounts.has(k)||/^(two adult women|two adult men|two people|couple|group|multiple girls|multiple boys|[2-9](girls|boys))$/.test(k));
   const poses=["standing","sitting","kneeling","squatting","lying","on all fours"];
   const selected=poses.filter(k=>keys.includes(k));
+  if(group&&keys.some(k=>["holding hands","hug","hugging","embrace","dancing together"].includes(k)))warnings.push("Контакт в группе. Уточните, кто с кем взаимодействует, и разделите персонажей по областям.");
+  if(keys.includes("hands behind back")&&keys.some(k=>["arms up","hands up","hands on hips","hands behind head"].includes(k))&&!group)warnings.push("Указаны разные положения рук. Оставьте одно.");
   if(selected.length>1&&!group)warnings.push("Разные позы одного персонажа: "+selected.join(", "));
   if(group&&keys.includes("solo"))warnings.push("Одновременно выбраны группа и solo.");
   if(keys.includes("full body")&&keys.some(k=>["close-up","extreme close-up","face focus"].includes(k)))warnings.push("Крупный план конфликтует с полным ростом.");
-  if(tags.length>35)warnings.push("Длинный запрос. Проверьте приоритет второстепенных деталей.");
+  if(data.tagTarget&&tags.length>data.tagTarget&&!/anima/i.test(data.checkpointProfile))warnings.push("Для "+data.checkpointProfile+" ориентир составителя — "+data.tagTarget+" тегов. Сейчас "+tags.length+". Это рекомендация, запрос не обрезается.");
   const enabled=[...data.loras.filter(l=>l.enabled),...data.autoMatches.map(m=>m.lora)];
   const themes=new Map();
   for(const lora of enabled){
@@ -1341,18 +1388,66 @@ function FrameCheck({data,field,pinned}){
     return 4;
   };
   const structured=/[;\n]|\b(BREAK|AND)\b|[<>\[\]]|\([^)]*,/u.test(positive)||/\.(?:\s|$)/.test(positive)||group||/anima\b/i.test(data.checkpointProfile||"");
+  const translated=tags.map(t=>glossary.get(t.toLowerCase())||t);
+  const accented=tags.map(t=>pinned.includes(t)&&rank(t)>0&&/^[a-z][a-z _-]*$/i.test(t)&&!excluded.has(normalTag(t))?"("+t+":1.10)":t);
   const unique=tags.filter((t,i)=>tags.indexOf(t)===i);
   const next=structured?positive:unique.sort((a,b)=>rank(a)-rank(b)).join(", ");
-  const apply=value=>{setBackup(prev=>prev??positive);field("positive",value)};
-  if(!tags.length&&!warnings.length&&!backup)return null;
+  const apply=(value,replacements)=>{
+    setBackup(prev=>prev??{positive,pinned});
+    if(replacements)pinTags([...new Set(pinned.map(t=>replacements[tags.indexOf(t)]??t))]);
+    field("positive",value);
+  };
+  if(!tags.length&&!warnings.length&&!backup&&!model)return null;
   return <details className="lora-picker"><summary>Проверка кадра · {warnings.length?"Замечания · "+warnings.length:tags.length+" тегов"}</summary>
     <div className="flow">
       {warnings.map((w,i)=><small key={i}>{w}</small>)}
+      {model&&<details><summary>Словарь модели · {glossary.size}</summary>
+        <label>{model}<textarea value={rules} maxLength={3000} rows={4} placeholder={"Одна замена на строку\nзакат = sunset\nblue hair = navy blue hair"} onChange={e=>setRules(e.target.value)}/></label>
+        <small>Заменяются целые теги без учёта регистра. Изменения применяются по кнопке.</small>
+        {!valid&&<small>Проверьте строки. Слева и справа от = нужен один простой тег.</small>}
+        <button disabled={!valid||rules===(dictionaries[model]||"")} onClick={()=>studio.record({dictionaries:{...dictionaries,[model]:rules}})}>Сохранить словарь</button>
+        {!structured&&valid&&translated.some((v,i)=>v!==tags[i])&&<><small>{translated.join(", ")}</small><button onClick={()=>apply(translated.join(", "),translated)}>Заменить в промпте</button></>}
+      </details>}
+      {!structured&&accented.some((v,i)=>v!==tags[i])&&<button onClick={()=>apply(accented.join(", "),accented)}>Усилить закреплённые · ×1,10</button>}
       {!group&&selected.length>1&&<button disabled={pinned.some(t=>selected.includes(normalTag(t)))} onClick={()=>apply(tags.filter((t,i)=>!poses.includes(keys[i])||i===keys.findLastIndex(k=>poses.includes(k))).join(", "))}>Оставить последнюю позу</button>}
       {structured?<small>Порядок сохранён для связного текста, групп и сложного синтаксиса.</small>:next!==positive?<><small>Предпросмотр · точных повторов {tags.length-unique.length}</small><small>{next}</small><button onClick={()=>apply(next)}>Применить порядок и убрать повторы</button></>:<small>Точных повторов нет.</small>}
-      {backup&&<button onClick={()=>{field("positive",backup);setBackup(null)}}>Вернуть исходный промпт</button>}
+      {backup&&<button onClick={()=>{pinTags(backup.pinned);field("positive",backup.positive);setBackup(null)}}>Вернуть исходный промпт</button>}
     </div>
   </details>
+}
+
+function PreferenceHints({data,field}){
+  const tags=new Set(data.fields.positive.split(",").map(t=>t.toLowerCase().trim().replaceAll("_"," ")));
+  const active=new Set([...data.loras.filter(l=>l.enabled),...data.autoMatches.map(m=>m.lora)].map(l=>l.name));
+  const signals=data.feedback?.signals||[];
+  const current=signals.filter(([kind,name])=>(kind==="tag"?tags:active).has(name));
+  const ignore=/^(masterpiece|best quality|high quality|score |rating |source |absurdres|high score|very aesthetic|embedding:)/;
+  const suggestions=signals.filter(([kind,name,w,n])=>kind==="tag"&&w/n>=.75&&!tags.has(name)&&!ignore.test(name)&&/^[a-z][a-z -]*$/.test(name)&&!data.fields.negative.toLowerCase().replaceAll("_"," ").includes(name)).slice(0,5);
+  if(!current.length&&!suggestions.length)return null;
+  return <details className="lora-picker"><summary>По вашим оценкам · {data.fields.checkpoint}</summary>
+    <div className="flow"><small>Доля оценок 4–5 ★ для этой модели. Учитываются теги и LoRA с четырьмя и более оценками. Совпадение не доказывает причину.</small>
+      {current.slice(0,8).map(([kind,name,w,n])=><small key={kind+name}>{kind==="tag"?"Тег":"LoRA"} · {name} · {w} из {n} {w/n<=.25?"· стоит проверить":""}</small>)}
+      {!!suggestions.length&&<><small>Добавить тег из удачных кадров</small><div className="inline">{suggestions.map(([,name,w,n])=><button key={name} onClick={()=>field("positive",[data.fields.positive.trim(),name].filter(Boolean).join(", "))}>+ {name} · {w}/{n}</button>)}</div></>}
+    </div>
+  </details>
+}
+
+function ModelHint({data,field,text}){
+  if(data.checkpoints.length<2||!text.trim())return null;
+  const styles=[
+    [/фотореал|реалистич|photoreal|realistic|фотографи/i,/realistic|photo|realvis|juggernaut|реализм|фото/i,"Фотореализм"],
+    [/фурри|антропоморф|furry|anthro/i,/furry|anthro|фурри/i,"Фурри"],
+    [/аниме|манга|anime|manga|cel shading/i,/illustri|noob|janku|animagine|anime|аниме|^ill[_ -]/i,"Аниме"],
+    [/пейзаж|landscape|архитектур|scenery/i,/landscape|architect|scenery|пейзаж/i,"Пейзаж"],
+    [/3d render|рендер|трёхмерн/i,/3d|render/i,"3D"],
+  ];
+  const exact=data.checkpoints.filter(n=>{const base=n.split(/[\\/]/).pop().replace(/\.[^.]+$/,"").toLowerCase();return base.length>3&&text.toLowerCase().includes(base)});
+  const choice=styles.find(([trigger,model])=>trigger.test(text)&&data.checkpoints.some(n=>model.test(n)));
+  const candidates=exact.length?exact:choice?data.checkpoints.filter(n=>choice[1].test(n)):[];
+  if(!candidates.length||candidates.includes(data.fields.checkpoint))return null;
+  return <details className="lora-picker"><summary>Подбор модели · {exact.length?"Название в запросе":choice[2]} · {candidates.length}</summary>
+    <div className="flow"><small>Подсказка по имени файла. При выборе загрузятся настройки модели.</small>
+    {candidates.map(name=><button key={name} disabled={data.generationBusy||data.promptBusy} onClick={()=>field("checkpoint",name)}>{name}</button>)}</div></details>
 }
 
 function Generation({ studio, goTo }) {
@@ -1455,6 +1550,7 @@ function Generation({ studio, goTo }) {
           <button className="quiet" title="Изменить только размер изображения" onClick={()=>field("resolution",recommendedSize)}>Размер для сцены · {recommendedSize}</button>}
         {data.hardware?.vramTotal>0 && (data.fields.width*data.fields.height*data.fields.batch_size*data.fields.hires**2>1350000&&data.hardware.vramTotal<10000 || data.hardware.vramTotal-data.hardware.vram<800)&&<small>Возможна нехватка VRAM. Выбери «Экономия» или один кадр без второго прохода.</small>}
         {data.architecture&&<small title="Грубая оценка для загрузки всех весов на GPU с запасом на рабочие буферы. Выгрузка в RAM, VAE и дополнительные сети меняют расход.">По заголовку · {data.architecture} · ориентир VRAM ≈ {(data.weightGiB+1+1.5*data.fields.width*data.fields.height*data.fields.batch_size*data.fields.hires**2/1048576).toFixed(1)} ГиБ</small>}
+        <ModelHint data={data} field={field} text={sceneText}/>
         <SceneBuilder key={"scene-"+String(data.adult)+data.explicit} studio={studio} pinTags={pinTags}/>
         <Lighting data={data} field={field}/>
         <ResourcePanel studio={studio}/>
@@ -1478,6 +1574,8 @@ function Generation({ studio, goTo }) {
             <label key={label} title={value||"Использовать только стиль из описания"}><input type="radio" name="visualStyle" checked={data.style===value} onChange={()=>send("field",["presetStyle",value])}/>{label}</label>)}
         </div>
         <TextBox clear={<button className="quiet" disabled={!data.fields.description} onClick={()=>field("description","")}>Очистить описание</button>} label="Описание сцены" placeholder="Например, портрет в свете неона" rows={3} value={data.fields.description} onChange={(v) => field("description", v)} />
+        {data.namedCards?.length>0&&<small>Внешность из карточек при составлении · {data.namedCards.join(", ")} · {data.autoLora?"автоподбор LoRA включён":"автоподбор LoRA выключен"}</small>}
+        <RussianScene data={data} field={field} pinTags={pinTags}/>
         <div className="inline compose-actions">
           <select aria-label="Режим промпта" disabled={data.promptBusy} title="В художественном режиме модель может уточнить свет, палитру и композицию" value={data.creative?"art":"strict"} onChange={e=>field("creative",e.target.value==="art")}>
             <option value="strict">Точно</option><option value="art">Творчески</option>
@@ -1489,15 +1587,16 @@ function Generation({ studio, goTo }) {
         {!!conflicts.length&&<div className="inline">Проверьте сочетание {conflicts.map(tag=><mark key={tag}>{tag}</mark>)}</div>}
         {data.negativeAuto&&<div className="negative-auto"><strong>Негативный промпт · авто</strong><div>{data.negativeAuto}</div></div>}
         <PromptInput clear={<button className="quiet" disabled={!data.fields.negative} onClick={()=>field("negative","")}>Очистить негативный</button>} index={suggestionIndex} label={data.negativeAuto?"Дополнительные исключения":"Негативный промпт"} placeholder="Что ещё исключить из кадра" value={data.fields.negative} onChange={(v) => field("negative", v)} rows={2} />
+        <PreferenceHints data={data} field={field}/>
         {data.feedback?.count>0&&<details className="lora-picker"><summary>Ваши оценки модели · {data.feedback.count}</summary><div className="flow">
-          {data.feedback.best?<small>Частая комбинация среди оценок 4–5 ★ ({data.feedback.best[1]} кадров) · {data.feedback.best[0][0]} шагов · CFG {data.feedback.best[0][1]} · {data.feedback.best[0].slice(2).join(" / ")}</small>:<small>Подсказка появится после пяти оценок модели и трёх удачных кадров с одинаковыми настройками.</small>}
+          {data.feedback.best?<small>Рекомендация · 4–5 ★ у {data.feedback.best[1]} из {data.feedback.attempts} оценённых кадров · {data.feedback.best[0][0]} шагов · CFG {data.feedback.best[0][1]} · {data.feedback.best[0].slice(2).join(" / ")}</small>:<small>Подсказка появится после пяти оценок модели и трёх удачных кадров с одинаковыми настройками.</small>}
           {data.feedback.best&&<button onClick={()=>["steps","cfg","sampler","scheduler"].forEach((key,i)=>{const v=data.feedback.best[0][i];if(v)field(key,v)})}>Применить шаги, CFG и сэмплер</button>}
           {data.feedback.sizes?.map(([size,n])=><button key={size} disabled={!data.resolutions.includes(size)} onClick={()=>field("resolution",size)}>{size} · {n} удачных кадров</button>)}
           {data.feedback.bundles?.map(([combo,n],i)=><small key={i}>LoRA · {n} удачных кадров · {combo.map(([name,v])=>name+" × "+v).join(" + ")}</small>)}
           {data.feedback.reasons.map(([name,count])=><small key={name}>{name} · {count}</small>)}
         </div></details>}
         {data.fields.region_grid&&<div className="inline"><strong>Активна карта областей</strong><button onClick={()=>field("region_grid","")}>Снять разметку</button></div>}
-        <FrameCheck key={"check-"+data.fields.checkpoint} data={data} field={field} pinned={pinned}/>
+        <FrameCheck studio={studio} pinTags={pinTags} key={"check-"+data.adult+data.fields.checkpoint} data={data} field={field} pinned={pinned}/>
         <details className="lora-picker"><summary>Закрепить и упорядочить теги · {pinned.length}</summary>
           <small>Нажмите для закрепления, перетащите для сортировки. Shift + колесо меняет вес.</small>
           <div className="ordered-tags">{data.fields.positive.split(",").map((part,i)=>{
@@ -1651,6 +1750,8 @@ function Roleplay({ studio, goTo }) {
         </details>
         <SharedScenes studio={studio} entry={entry}/>
         <Select label="Текст диалога" value={studio.book.readingSize||16} options={[14,16,18,20,22].map(n=>[n+" px",n])} onChange={v=>studio.record({readingSize:Number(v)})}/>
+        <Relations summary={entry.recap}/>
+        {entry.recap?.split("\n").filter(s=>/^(Предметы|Обещания) — /.test(s)).map(s=><p className="muted" key={s}>{s}</p>)}
         <StoryControls key={slot} entry={entry} slot={slot} chat={chat}/>
         <Select label="Длина ответа" value={Number(entry.replyLength)?"custom":entry.replyLength} options={[["Короткий · 1–2 абзаца","short"],["Обычный · 3–5","normal"],["Подробный · 4–7","detailed"],["Литературный · 8–12","story"],["Свой лимит токенов","custom"]]} onChange={v=>chat(slot,"length",v==="custom"?"2048":v)}/>
         {Number(entry.replyLength)>0&&<label>До 6144 токенов<input key={slot+":"+entry.replyLength} type="number" min="128" max="6144" defaultValue={entry.replyLength} onBlur={e=>chat(slot,"length",String(Math.max(128,Math.min(6144,Math.round(Number(e.target.value)||2048)))))}/></label>}
@@ -1682,6 +1783,11 @@ function Roleplay({ studio, goTo }) {
                 <button disabled={!editing.text.trim()} onClick={() => {chat(slot,"edit_turn",[index,editing.text]);setEditing(null)}}>Сохранить</button>
                 <button onClick={() => setEditing(null)}>Отмена</button>
               </> : <p>{turn.content}</p>}
+              {turn.role==="assistant"&&index===entry.count-1&&entry.variants?.length>0&&editing?.index!==index&&
+                <details className="lora-picker" key={turn.content}><summary>Предыдущие ответы · {entry.variants.length}</summary>
+                  <small>Выбрать можно до следующей реплики или ручной правки. В историю попадёт только выбранный ответ.</small>
+                  {entry.variants.map((v,j)=><div className="flow" key={j}><p>{v}</p><button disabled={entry.busy} onClick={()=>chat(slot,"variant",[index,v])}>Выбрать вариант {j+1}</button></div>)}
+                </details>}
               <div className="inline">
                 <button disabled={entry.busy||entry.memory.length+turn.content.length+1>4000} onClick={()=>chat(slot,"memory",[entry.memory,turn.content].filter(Boolean).join("\n"))}>В память</button>
                 {turn.role==="assistant"&&index===entry.count-1&&<button disabled={entry.busy} onClick={()=>chat(slot,"continue")}>Продолжить</button>}
@@ -1750,12 +1856,17 @@ function ModelDownloads({studio}) {
 
 function Models({ studio }) {
   const { snapshot: data, send, field } = studio;
+  const [filter,search]=useState(""),[favorites,onlyStars]=useState(false);
+  const matches=(name,key)=>tidy(name).includes(tidy(filter))&&(!favorites||studio.stars.includes(key+name));
+  const images=data.checkpoints.filter(n=>matches(n,"model:")),texts=data.textModels.filter(n=>matches(n,"text:"));
   return <>
     <header className="page-title"><div><h1>Модели</h1><p>Графические и текстовые веса хранятся локально</p></div><button onClick={() => send("discover")}>Обновить список</button></header>
     <div className="drop-tip">Перетащите файл в окно Studio для импорта весов, карточки персонажа или изображения.</div>
+    <div className="inline"><input className="stretch" type="search" value={filter} placeholder="Поиск по названию модели" onChange={e=>search(e.target.value)}/><Toggle label="Избранное" checked={favorites} onChange={onlyStars}/><small>{images.length} графических · {texts.length} текстовых</small></div>
     <div className="model-grid">
       <section className="panel flow model-panel"><h2>Графические</h2><p className="muted">Checkpoints · ComfyUI</p>
-        <div className="model-cards">{studio.ranked(data.checkpoints,"model:").map(name=>{
+        <small>Без своей обложки показывается кадр с оценкой 4–5 ★ из этой галереи.</small>
+        <div className="model-cards">{studio.ranked(images,"model:").map(name=>{
           const id="checkpoint:"+name;
           const thumb="cover:"+Number(data.adult)+":"+(data.coverVersions[id]||0)+":"+id;
           return <article className="weight-card" key={name}>
@@ -1767,7 +1878,7 @@ function Models({ studio }) {
         {!data.checkpoints.length && <p className="muted">Добавьте основную модель через стартовую интеграцию.</p>}
       </section>
       <section className="panel flow model-panel"><h2>Текстовые</h2><p className="muted">Промпты и диалоги · GGUF / Ollama</p>
-        {data.textModels.length ? studio.ranked(data.textModels,"text:").map((name) => <div key={name} className="row-star"><Star studio={studio} id={"text:"+name}/><button className="model-row" aria-pressed={name === data.effectivePromptModel} onClick={() => field("promptModel", name)}>{name}</button></div>) : <p className="muted">Текстовая модель не найдена</p>}
+        {texts.length ? studio.ranked(texts,"text:").map((name) => <div key={name} className="row-star"><Star studio={studio} id={"text:"+name}/><button className="model-row" aria-pressed={name === data.effectivePromptModel} onClick={() => field("promptModel", name)}>{name}</button></div>) : <p className="muted">Текстовая модель не найдена</p>}
         {data.visionModel && <p className="muted">Анализ изображений · {data.visionModel}</p>}
       </section>
     </div>
@@ -1805,7 +1916,7 @@ function Gallery({ studio, goTo }) {
   const [selected, setSelected] = useState("");
   const [cleaning, setCleaning] = useState(false);
   const [marked, setMarked] = useState(() => new Set());
-  const markedRows = data.gallery.filter(row => marked.has(row.id));
+
   const toggleMarked = (id) => setMarked(previous => {
     const next = new Set(previous);
     if (next.has(id)) next.delete(id);
@@ -1815,7 +1926,12 @@ function Gallery({ studio, goTo }) {
   const [grid,setGrid] = useState(true);
   const [first,pin]=useState("");
   const [cut,setCut]=useState(50);
-  const timed = data.gallery.filter(r => r.hasImage && typeof r.seconds === "number");
+  const [modelFilter,filterModel]=useState("");
+  const [stars,filterStars]=useState(0);
+  const visible=data.gallery.filter(row=>(!modelFilter||row.checkpoint===modelFilter)&&
+    (data.feedback?.scores?.[row.id]?.[0]||studio.book.ratings?.[row.id]||0)>=stars);
+  const markedRows = visible.filter(row => marked.has(row.id));
+  const timed = visible.filter(r => r.hasImage && typeof r.seconds === "number");
   const current = data.gallery.find((row) => row.id === selected);
   const viewer=useRef(null);
   const [large,enlarge]=useState(false),[magnification,magnify]=useState(1);
@@ -1834,6 +1950,10 @@ function Gallery({ studio, goTo }) {
         <button type="submit">Найти</button>
         <Toggle label="Избранное" checked={data.galleryFavorites} onChange={(v) => field("galleryFavorites", v)} />
       </form>
+      <div className="inline">
+        <Select label="Модель" value={modelFilter} options={[[ "Все модели",""],...[...new Set([...data.gallery.map(r=>r.checkpoint),modelFilter].filter(Boolean))].sort().map(m=>[m,m])]} onChange={v=>{filterModel(v);setMarked(new Set());setSelected("")}}/>
+        <Select label="Оценка" value={stars} options={[["Любая",0],["От 3 ★",3],["От 4 ★",4],["5 ★",5]]} onChange={v=>{filterStars(Number(v));setMarked(new Set());setSelected("")}}/>
+      </div>
       <Select label="Порядок" options={[["Сначала новые", 0], ["Сначала старые", 1]]} value={data.gallerySort} onChange={(v) => field("gallerySort", Number(v))} />
       <div className="inline"><Toggle label="Сетка" checked={grid} onChange={setGrid} />
         {timed.length > 0 && <span className="muted">{timed.length} с замером · в среднем на пакет {(timed.reduce((sum,row) => sum + row.seconds,0)/timed.length).toFixed(1)} с</span>}</div>
@@ -1842,18 +1962,18 @@ function Gallery({ studio, goTo }) {
       {current?.hasImage&&<FrameRating studio={studio} id={current.id}/>}
       {cleaning && <div className="gallery-cleanup inline">
         <strong aria-live="polite">Выбрано: {markedRows.length}</strong>
-        <button disabled={!data.gallery.some(row=>!row.favorite)} onClick={()=>setMarked(new Set(data.gallery.filter(row=>!row.favorite).map(row=>row.id)))}>Выбрать все видимые без ★</button>
+        <button disabled={!visible.some(row=>!row.favorite)} onClick={()=>setMarked(new Set(visible.filter(row=>!row.favorite).map(row=>row.id)))}>Выбрать все видимые без ★</button>
         <button disabled={!markedRows.length} onClick={()=>setMarked(new Set())}>Снять выбор</button>
         <button className="gallery-remove" disabled={!markedRows.length} onClick={()=>send("gallery_remove", markedRows.map(row=>row.id))}>Удалить выбранное…</button>
       </div>}
-      {data.gallery.length ? <div className={"gallery-list" + (grid ? " tiles" : "")}>
-        {data.gallery.map((row) => <button key={row.id} className="model-row gallery-row" draggable={!cleaning} onDragStart={e=>e.dataTransfer.setData("application/x-studio-frame",row.id)} aria-pressed={cleaning ? marked.has(row.id) : selected === row.id}
+      {visible.length ? <div className={"gallery-list" + (grid ? " tiles" : "")}>
+        {visible.map((row) => <button key={row.id} className="model-row gallery-row" draggable={!cleaning} onDragStart={e=>e.dataTransfer.setData("application/x-studio-frame",row.id)} aria-pressed={cleaning ? marked.has(row.id) : selected === row.id}
           onClick={() => cleaning ? toggleMarked(row.id) : setSelected(row.id)} onDoubleClick={cleaning ? undefined : () => send("gallery_action", ["open", row.id])}>
           {grid && row.hasImage && <Thumbnail id={row.id} bridge={studio.bridge} />}
           {grid && <small>Seed {row.seed} {row.seconds && " · " + row.seconds + " с"}</small>}
           <strong>{cleaning && (marked.has(row.id) ? "☑ " : "☐ ")}{(data.feedback?.scores?.[row.id]?.[0]||studio.book.ratings?.[row.id]) ? (data.feedback?.scores?.[row.id]?.[0]||studio.book.ratings?.[row.id])+"★ " : ""}{row.favorite ? "★ " : ""}{row.checkpoint}</strong><span>{row.date} · {row.state}</span>
         </button>)}
-      </div> : <p className="muted">Изображения появятся здесь после генерации</p>}
+      </div> : <p className="muted">Нет изображений по выбранным условиям</p>}
       {!cleaning && <div className="inline">
         <button disabled={!current?.hasImage&&!first} onClick={()=>pin(first?"":selected)}>{first?"Снять сравнение":"Закрепить для сравнения"}</button>
         {first&&<small>Выберите второй кадр</small>}
@@ -2079,7 +2199,7 @@ function Settings({ studio }) {
       <div className="flow"><label>Масштаб · {studio.layout.scale||100}% <input type="range" min="75" max="140" step="5" value={studio.layout.scale||100} onChange={e=>studio.save({scale:Number(e.target.value)})}/></label>
       <label><input type="checkbox" checked={!!studio.layout.home} onChange={e=>studio.save({home:e.target.checked})}/>Открывать обзор при запуске</label>
       <strong>Показывать в меню</strong><div className="inline">{Object.entries(pages).filter(([k])=>k!=="settings").map(([k,v])=><label key={k}><input type="checkbox" checked={!studio.layout.hidden?.includes(k)} onChange={e=>{const old=studio.layout.hidden||[];studio.save({hidden:e.target.checked?old.filter(x=>x!==k):[...old,k]})}}/>{v}</label>)}</div>
-      <label><input type="checkbox" checked={!!studio.layout.recover} onChange={e=>studio.save({recover:e.target.checked})}/>При сбое перезапустить свой движок один раз за сеанс</label>
+      <label><input type="checkbox" checked={!!studio.layout.recover} onChange={e=>studio.save({recover:e.target.checked})}/>Восстанавливать движки Studio после сбоя · до двух попыток за 10 минут</label>
       <label><input type="checkbox" checked={!!studio.layout.autoFree} onChange={e=>studio.save({autoFree:e.target.checked})}/>Выгрузить модели ComfyUI после очереди (следующий запуск медленнее)</label>
       <Resources stats={data.hardware}/><button onClick={()=>send("measure")}>Измерить нагрузку сейчас</button>
       <label><input type="checkbox" checked={data.monitorGpu} onChange={e=>send("monitor_gpu",e.target.checked)}/>Обновлять каждые 5 секунд</label></div>
@@ -2270,8 +2390,12 @@ function Icon({name}) {
 
 function QueueRows({data,send}){
   return <>
-      {data.queue.map((task) => <div className="queue-row" key={task.id}>
+      {data.queuePaused&&data.pending>0&&<small>Очередь на паузе. После сбоя проверьте галерею и очередь ComfyUI перед повтором.</small>}
+      {!data.queuePaused&&data.pending>0&&<button onClick={()=>send("pause_queue")}>Пауза после текущего задания</button>}
+      {data.queue.map((task,index) => <div className="queue-row" key={task.id}>
         <span>{task.mode} · {task.checkpoint}</span>
+        <button aria-label="Выше" disabled={!index} onClick={()=>send("move_job",[task.id,-1])}>↑</button>
+        <button aria-label="Ниже" disabled={index===data.queue.length-1} onClick={()=>send("move_job",[task.id,1])}>↓</button>
         <button onClick={() => send("remove_pending", task.id)}>Убрать</button>
       </div>)}
       {data.canRetry && <button onClick={() => send("retry")}>Повторить задание</button>}

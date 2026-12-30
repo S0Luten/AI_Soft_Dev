@@ -102,7 +102,43 @@ def test_feedback_threshold(tmp_path):
     for n in range(5):
         db.save(str(n), "now", "COMPLETED", None, json.dumps(dict(checkpoint="a", steps=30, cfg=5)))
         db.rate(str(n), 5 if n < 3 else 1, "Лицо")
+    assert db.feedback("a")["attempts"] == 5
     assert db.feedback("a")["best"][1] == 3
     assert not db.feedback("b")["count"]
     db.rate("0", 0)
     assert db.feedback("a")["best"] is None
+
+
+def test_adaptive_limits_and_bonds():
+    from clients.runtime import adaptive_context
+    from services.chat_memory import Bond
+
+    assert adaptive_context(8192, 4) == 2048
+    assert adaptive_context(4096, 25) == 4096
+    assert adaptive_context(12288, 14) == 8192
+    recap = Recap(
+        events="встреча",
+        inventory="Ключ у Миры",
+        promises="Ян обещал вернуться",
+        relationships="",
+        emotions="",
+        bonds=[Bond(pair="Мира и Ян", trust=65, sympathy=52, tension=20, cause="Ян вернул ключ")],
+    )
+    assert "Ключ у Миры" in recap.render() and "Ян обещал вернуться" in recap.render()
+    assert "65/52/20" in recap.render()
+
+
+def test_variants_survive_reload_and_stay_out_of_context(tmp_path):
+    path = tmp_path / "gallery.db"
+    db = RoleplayStore(path)
+    db.append_turn(1, "Старт", "0")
+    for n in range(7):
+        db.edit_turn(1, 1, str(n), str(n + 1), variant=True)
+    db = RoleplayStore(path)
+    assert db.alternatives(1) == ["6", "5", "4", "3", "2"]
+    db.edit_turn(1, 1, "7", "5", variant=True)
+    assert db.history(1)[-1]["content"] == "5" and db.count(1) == 2
+    db.append_turn(2, "Другая сцена", "Ответ")
+    assert db.alternatives(1)[0] == "7"
+    db.append_turn(1, "Дальше", "Новое")
+    assert db.alternatives(1) == []
