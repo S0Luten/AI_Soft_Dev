@@ -315,10 +315,17 @@ class RoleplayChat(QWidget):
             continuing = bool(retry and len(retry) > 3)
             if retry and not continuing:
                 history = history[:-2]
+            individual = bool(cast.individual and cast.current())
+            if individual:
+                if retry and not retry[2].startswith(cast.speaker + ":"):
+                    raise ValueError("Для повтора выберите автора последней реплики.")
+                history = cast.personal_history(history)
+                context += "\nУчитывай только личные разговоры и общие сведения о мире. Не додумывай чужие беседы."
             memory = window.layout_settings.value(self.character_key + "_memory", "", type=str)
             from services.chat_memory import lore_context
 
-            context += "\n" + lore_context(memory, history, message)
+            if not individual:
+                context += "\n" + lore_context(memory, history, message)
             context += "\n" + window.layout_settings.value(
                 self.character_key + "_scene", "", type=str
             )
@@ -337,7 +344,9 @@ class RoleplayChat(QWidget):
                 warning = ""
                 summary = ""
                 memory_hits = []
-                if window.layout_settings.value(self.character_key + "_auto", True, type=bool):
+                if not individual and window.layout_settings.value(
+                    self.character_key + "_auto", True, type=bool
+                ):
                     self.status.setText("Проверяю память диалога…")
                     summary = store.recap(self.slot)[1]
                     if not retry:
@@ -427,7 +436,10 @@ class RoleplayChat(QWidget):
             from services.chat_memory import lore_context
 
             memory = self.window.layout_settings.value(self.character_key + "_memory", "", type=str)
-            context += "\n" + lore_context(memory, history, "").split("Продвигай сцену")[0]
+            if cast.individual and cast.current():
+                history = cast.personal_history(history)
+            else:
+                context += "\n" + lore_context(memory, history, "").split("Продвигай сцену")[0]
             context += "\n" + self.window.layout_settings.value(
                 self.character_key + "_scene", "", type=str
             )

@@ -78,6 +78,7 @@ async def generate(
         metadata = settings.model_dump(mode="json") | {
             "seed": seed,
             "version": VERSION,
+            "operation": edit.mode if edit else "txt2img",
             "workflow": graph,
         }
         try:

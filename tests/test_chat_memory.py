@@ -142,3 +142,44 @@ def test_variants_survive_reload_and_stay_out_of_context(tmp_path):
     assert db.alternatives(1)[0] == "7"
     db.append_turn(1, "Дальше", "Новое")
     assert db.alternatives(1) == []
+
+
+def test_personal_group_history():
+    cast = Cast(
+        members=[Character(name="Аня"), Character(name="Ян")], speaker="Ян", individual=True
+    )
+    rows = [
+        {"role": role, "content": text}
+        for role, text in [
+            ("user", "секрет"),
+            ("assistant", "Аня: Спрошу"),
+            ("user", "Привет"),
+            ("assistant", "Ян: Здравствуй"),
+        ]
+    ]
+    assert cast.personal_history(rows) == rows[2:]
+    cast.individual = False
+    assert cast.personal_history(rows) == rows
+
+
+def test_results_guide(tmp_path):
+    import json
+
+    from storage.library import Library
+
+    db = Library(tmp_path / "stats.db")
+    for i, seconds in enumerate([8, 12, 11, 15]):
+        params = dict(
+            checkpoint="A",
+            width=768,
+            height=1024,
+            seconds=seconds,
+            operation="img2img" if i == 3 else "txt2img",
+            loras=[{"name": "b"}, {"name": "a"}, {"name": "unused", "enabled": False}],
+        )
+        db.save(str(i), "now", "FAILED" if i == 2 else "COMPLETED", None, json.dumps(params))
+        if i < 2:
+            db.rate(str(i), 5, "")
+    assert db.performance("A") == [[768, 1024, 2, 1, 0, 10]]
+    assert db.feedback("A")["pairs"] == [["a", "b", 2, 2, []]]
+    assert not db.performance("B")

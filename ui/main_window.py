@@ -1125,6 +1125,7 @@ class Window(QMainWindow, Pages, Projects):
                 self.failed = self.active_job
                 self.error(error)
             finally:
+                self.result_revision = getattr(self, "result_revision", 0) + 1
                 self.live_frame = None
                 self.timing_timer.stop()
                 self.generation_started = None

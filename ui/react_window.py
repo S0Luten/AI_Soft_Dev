@@ -609,9 +609,15 @@ class StudioBridge(QObject):
                         ).get("warning", "")
                 except (OSError, ValueError, TypeError, AttributeError):
                     pass
-        feedback_key = (window.library, fields["checkpoint"], window.gallery.count())
+        feedback_key = (
+            window.library,
+            fields["checkpoint"],
+            window.gallery.count(),
+            getattr(window, "result_revision", 0),
+        )
         if getattr(self, "feedback_key", None) != feedback_key:
             self.feedback = window.library.feedback(fields["checkpoint"])
+            self.feedback["performance"] = window.library.performance(fields["checkpoint"])
             self.examples = self.feedback.pop("_examples", {})
             self.cover_library = window.library
             self.feedback_key = feedback_key
@@ -1569,13 +1575,23 @@ class StudioBridge(QObject):
             cards = [c for c in self.window.project.characters if c.name in value]
             if len(cards) < 2:
                 raise ValueError("Выберите хотя бы двух персонажей.")
-            cast = Cast(members=cards, story=chat.cast().story)
+            previous = chat.cast()
+            cast = Cast(
+                members=cards,
+                story=previous.story,
+                individual=previous.individual,
+                notes={c.name: previous.notes[c.name] for c in cards if c.name in previous.notes},
+                speaker=previous.speaker if previous.speaker in value else "",
+            )
             chat.save_cast(cast)
             self.window.layout_settings.remove(chat.character_key)
-        elif action in {"speaker", "private", "leaveGroup"} and chat.send.isEnabled():
+        elif action in {"speaker", "private", "leaveGroup", "individual"} and chat.send.isEnabled():
             cast = chat.cast()
             if action == "leaveGroup":
                 cast = Cast(story=cast.story)
+            elif action == "individual":
+                cast.individual = bool(value)
+                chat.memory_hits = []
             elif action == "speaker" and value in ["", *(c.name for c in cast.members)]:
                 cast.speaker = value
             elif action == "private" and cast.current():

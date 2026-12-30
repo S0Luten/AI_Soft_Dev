@@ -18,7 +18,7 @@ class Story(BaseModel):
     world: str = Field("", max_length=1800)
     goal: str = Field("", max_length=500)
     voice: str = Field("", max_length=400)
-    perspective: Literal["auto", "first", "third"] = "auto"
+    perspective: Literal["auto", "first", "third", "narrator"] = "auto"
     initiative: int = Field(50, ge=0, le=100)
     emotion: int = Field(50, ge=0, le=100)
     pace: int = Field(50, ge=0, le=100)
@@ -29,6 +29,7 @@ class Story(BaseModel):
             return low if n < 34 else high if n > 66 else normal
 
         view = {
+            "narrator": "Веди сцену как рассказчик от третьего лица. Описывай окружение и последствия выбора. Не сочиняй слова и решения пользователя.",
             "first": "От первого лица.",
             "third": "От третьего лица.",
             "auto": "Сохраняй лицо повествования.",
@@ -65,8 +66,20 @@ class Story(BaseModel):
 class Cast(BaseModel):
     story: Story = Field(default_factory=Story)
     members: list[Character] = Field(default_factory=list, max_length=100)
+    individual: bool = False
     speaker: str = Field("", max_length=80)
     notes: dict[str, str] = Field(default_factory=dict, max_length=100)
+
+    def personal_history(self, rows):
+        if not (self.individual and self.current()):
+            return rows
+        result = []
+        for i, row in enumerate(rows):
+            if row["role"] != "assistant" or not row["content"].startswith(self.speaker + ":"):
+                continue
+            if i and rows[i - 1]["role"] == "user":
+                result.extend(rows[i - 1 : i + 1])
+        return result
 
     def current(self):
         return next((c for c in self.members if c.name == self.speaker), None)

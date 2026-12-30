@@ -44,6 +44,47 @@ class Library:
             else:
                 db.execute("DELETE FROM feedback WHERE image_id=?", (key,))
 
+    def performance(self, checkpoint):
+        import json
+        from statistics import median
+
+        samples = {}
+        if not checkpoint:
+            return []
+        with self.connection() as db:
+            rows = db.execute("SELECT state,metadata FROM images ORDER BY rowid DESC LIMIT 200")
+            for row in rows:
+                try:
+                    p = json.loads(row["metadata"])
+                except ValueError:
+                    continue
+                if (
+                    not isinstance(p, dict)
+                    or p.get("checkpoint") != checkpoint
+                    or p.get("operation", "txt2img") != "txt2img"
+                    or p.get("batch_size", 1) != 1
+                    or p.get("hires", 1) != 1
+                ):
+                    continue
+                w, h = p.get("width"), p.get("height")
+                if not all(isinstance(v, int) and v > 0 for v in (w, h)):
+                    continue
+                record = samples.setdefault((w, h), [[], 0, 0])
+                if row["state"] == "FAILED":
+                    record[1] += 1
+                elif (
+                    row["state"] == "COMPLETED"
+                    and isinstance(p.get("seconds"), (int, float))
+                    and p["seconds"] > 0
+                ):
+                    record[0].append(p["seconds"])
+                    record[2] += int(bool(p.get("warning")))
+        return [
+            [w, h, len(times), errors, warnings, round(median(times), 1) if times else None]
+            for (w, h), (times, errors, warnings) in samples.items()
+            if times or errors
+        ]
+
     def feedback(self, checkpoint):
         import json
         from collections import Counter
@@ -56,6 +97,9 @@ class Library:
         examples = {}
         reasons = Counter()
         sizes = Counter()
+        from itertools import combinations
+
+        pair_stats = {}
         combos = Counter()
         count = 0
         with self.connection() as db:
@@ -88,6 +132,13 @@ class Library:
                     for lora in params.get("loras", [])
                     if lora.get("enabled", True) and lora.get("name")
                 )
+                names = sorted(name for kind, name in features if kind == "lora")[:16]
+                for pair in combinations(names, 2):
+                    stats = pair_stats.setdefault(pair, [0, 0, Counter()])
+                    stats[0] += 1
+                    stats[1] += int(row["score"] >= 4)
+                    if row["score"] < 4 and row["reason"]:
+                        stats[2][row["reason"]] += 1
                 signals.update(features)
                 if row["score"] >= 4:
                     wins.update(features)
@@ -136,6 +187,10 @@ class Library:
                 [kind, name, wins[(kind, name)], n]
                 for (kind, name), n in signals.most_common(160)
                 if n >= 4 and (wins[(kind, name)] / n >= 0.75 or wins[(kind, name)] / n <= 0.25)
+            ],
+            "pairs": [
+                [a, b, n, w, why.most_common(1)]
+                for (a, b), (n, w, why) in sorted(pair_stats.items(), key=lambda x: -x[1][0])[:80]
             ],
             "_examples": {k: v[1] for k, v in examples.items()},
             "attempts": attempts[top[0][0]] if top else 0,
